@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#12355b">
+<meta name="description" content="Ứng dụng web hỗ trợ người khiếm thị nhận biết vật cản, đọc văn bản, màu sắc và mệnh giá tiền bằng thị giác máy tính chạy ngay trên thiết bị.">
+<title>Trợ lý thị giác cho người khiếm thị</title>
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<a class="skip" href="#controls">Bỏ qua đến phần điều khiển</a>
+<header class="top">
+  <h1>Trợ lý thị giác</h1>
+  <p id="engine" class="chip">Chưa khởi động</p>
+</header>
+<main>
+  <section id="viewport" class="viewport" aria-label="Khung hình camera">
+    <video id="cam" autoplay playsinline muted></video>
+    <canvas id="overlay"></canvas>
+    <div id="reticle" hidden></div>
+  </section>
+
+  <p id="status" tabindex="0" aria-live="off">Nhấn “Bắt đầu” hoặc chạm hai lần vào màn hình để khởi động.</p>
+
+  <div id="controls">
+    <div class="modes" role="radiogroup" aria-label="Chế độ hoạt động">
+      <button role="radio" aria-checked="true" data-mode="nav">Dẫn đường</button>
+      <button role="radio" aria-checked="false" data-mode="ocr">Văn bản</button>
+      <button role="radio" aria-checked="false" data-mode="money">Tiền mặt</button>
+      <button role="radio" aria-checked="false" data-mode="target">Tìm đồ vật</button>
+      <button role="radio" aria-checked="false" data-mode="color">Màu sắc</button>
+      <button role="radio" aria-checked="false" data-mode="light">Ánh sáng</button>
+    </div>
+
+    <div class="actions">
+      <button id="toggle" data-on="false">Bắt đầu</button>
+      <button id="voice" class="wide">Ra lệnh bằng giọng nói</button>
+      <button id="ocr">Đọc văn bản</button>
+      <button id="torch">Đèn pin</button>
+      <button id="stealth" aria-pressed="false">Tắt hiển thị</button>
+      <label class="field">Tốc độ đọc
+        <select id="rate">
+          <option value="1">Bình thường</option>
+          <option value="1.3">Nhanh</option>
+          <option value="1.6">Rất nhanh</option>
+        </select>
+      </label>
+    </div>
+    <button id="sos" class="sos">Gửi vị trí khẩn cấp</button>
+  </div>
+
+  <details>
+    <summary>Cử chỉ trên màn hình</summary>
+    <table>
+      <tbody>
+        <tr><th scope="row">Chạm một lần</th><td>Đọc lại thông báo gần nhất</td></tr>
+        <tr><th scope="row">Chạm hai lần</th><td>Bắt đầu hoặc dừng</td></tr>
+        <tr><th scope="row">Nhấn giữ 1 giây</th><td>Ra lệnh bằng giọng nói</td></tr>
+        <tr><th scope="row">Vuốt trái hoặc phải</th><td>Chuyển chế độ</td></tr>
+      </tbody>
+    </table>
+    <p>Lệnh giọng nói: “tìm cái ghế”, “đọc chữ”, “đọc tiền”, “màu”, “ánh sáng”, “bật đèn”, “dẫn đường”, “khẩn cấp”, “nhanh”, “dừng”.</p>
+  </details>
+
+  <section class="notes" aria-labelledby="limits">
+    <h2 id="limits">Giới hạn khi sử dụng</h2>
+    <p>Ứng dụng chỉ bổ trợ, không thay thế gậy dẫn đường hay người đồng hành. Khoảng cách được ước lượng từ kích thước vật thể trong khung hình nên chưa chính xác. Nhận diện mệnh giá dựa trên màu sắc, còn ở mức thử nghiệm và cần được xác nhận lại.</p>
+  </section>
+</main>
+<script type="module" src="js/main.js"></script>
+</body>
+</html>
