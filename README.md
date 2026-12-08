@@ -32,10 +32,20 @@ js/main.js          Điều phối, giọng nói, cử chỉ, SOS
 3. Vào **Settings → Pages**, chọn nhánh `main`, thư mục `/ (root)`.
 4. Mở đường dẫn `https://<tên-tài-khoản>.github.io/<tên-repo>/` trên điện thoại. Camera, micro và định vị chỉ hoạt động trên HTTPS. Mở trực tiếp tệp `index.html` từ ổ đĩa sẽ không chạy vì dùng ES module.
 
+## Cách nâng độ chính xác
+
+- Ảnh đưa vào mô hình giữ đúng tỷ lệ khung hình, rộng 416 px (bản trước kéo méo về 320×240).
+- Ngưỡng tin cậy riêng cho từng lớp; lớp dễ nhầm (sofa, giường, ghế dài, chậu cây) dùng ngưỡng cao hơn.
+- Loại nhãn trùng trên cùng một vật bằng NMS liên lớp (IoU > 0,7).
+- Vật chỉ được báo sau khi xuất hiện ở 2 khung liên tiếp; khung bao được làm mượt và giữ thêm 2 khung khi mất dấu.
+- Độ tin cậy dưới 60% được đọc là “Có thể là …”.
+- Khoảng cách tính theo mô hình lỗ kim d = f·H/h với chiều cao điển hình H của từng loại vật.
+- Tìm đồ vật không phân biệt dấu và hiểu từ gọi thông dụng (ví dụ “ly”, “điện thoại”).
+
 ## Hạn chế đã biết
 
 - COCO-SSD chỉ nhận diện 80 nhóm vật thể, không phát hiện bậc thang, ổ gà hay mép đường.
-- Khoảng cách chỉ là ước lượng từ tỷ lệ diện tích khung bao, chưa phải đo khoảng cách thật.
+- Khoảng cách (mét) chỉ là ước lượng, sai số có thể vài chục phần trăm; vật bị cắt khỏi khung hình thì chỉ báo gần/xa. Để chính xác hơn cần cảm biến độ sâu hoặc mô hình ước lượng độ sâu.
 - Nhận diện mệnh giá theo màu dễ sai khi ánh sáng thay đổi. Cần thay bằng mô hình phân loại được huấn luyện trên ảnh tiền thật trước khi dùng nghiêm túc.
 - Nhận dạng giọng nói tiếng Việt phụ thuộc trình duyệt (tốt nhất trên Chrome và Edge).
 - Chưa được kiểm thử với người dùng khiếm thị. Không dùng như thiết bị an toàn duy nhất.

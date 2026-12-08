@@ -42,3 +42,23 @@ th,td{padding:8px 4px;text-align:left;vertical-align:top;border-bottom:1px solid
 th{width:11rem;font-weight:600}
 details p,.notes p{font-size:.9rem;color:var(--muted)}
 .notes{padding-bottom:32px}
+
+/* Cỡ chữ điều chỉnh được, trạng thái chờ, gợi ý chế độ */
+html{font-size:var(--fs,100%)}
+body{font-size:1.125rem}
+#idle{position:absolute;inset:0;display:grid;place-items:center;margin:0;padding:16px;color:#fff;font-weight:600;text-align:center}
+.viewport.live #idle{display:none}
+.hint{margin:8px 0 12px;font-size:.9rem;color:var(--muted)}
+.stage,.panel{min-width:0}
+
+/* Tương phản cao cho người nhìn kém */
+:root[data-contrast=high]{--bg:#000;--surface:#000;--ink:#fff;--muted:#fff;--line:#fff;--accent:#ffe14d;--on:#000;--alert:#fff;--alert-bg:#5a0000;--ok:#7dff9a;--stop:#c00000;--focus:#7dd3ff}
+:root[data-contrast=high] button,:root[data-contrast=high] select,:root[data-contrast=high] #status{border-width:2px}
+#contrast[aria-pressed=true]{border:2px solid var(--accent);font-weight:700}
+
+/* Màn hình rộng: khung nhìn bên trái, điều khiển bên phải */
+@media (min-width:900px){
+  .top{max-width:1080px}
+  main{max-width:1080px;display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:24px;align-items:start}
+  .panel details:first-of-type{margin-top:20px}
+}

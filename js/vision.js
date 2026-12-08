@@ -1,7 +1,7 @@
 // Thị giác máy tính: phát hiện vật thể, theo dõi IoU, màu, ánh sáng, tiền, OCR.
-import { DICT, HAZARD, TRIP } from './config.js';
+import { DICT, HAZARD, TRIP, CONF, HEIGHT, classesFor } from './config.js';
 import { speak, beep, haptic } from './audio.js';
-import { $, setStatus, setEngine } from './ui.js';
+import { $, setStatus, setEngine, setLive } from './ui.js';
 
 const CDN = {
   tf: 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.10.0/dist/tf.min.js',
@@ -18,14 +18,14 @@ const load = (src) => (loaded[src] ??= new Promise((ok, no) => {
 }));
 
 const video = $('cam'), canvas = $('overlay'), ctx = canvas.getContext('2d');
-const small = Object.assign(document.createElement('canvas'), { width: 320, height: 240 });
+const small = document.createElement('canvas'); // kích thước đặt khi khởi động, giữ đúng tỷ lệ khung hình
 const sctx = small.getContext('2d', { alpha: false });
 const scratch = document.createElement('canvas');
 const pctx = scratch.getContext('2d', { willReadFrequently: true });
 
 const S = {
   mode: 'nav', running: false, starting: false, busy: false, last: 0, gap: 120,
-  tracks: [], id: 1, target: '', model: null, ocr: null, stream: null, wake: null,
+  tracks: [], id: 1, target: '', tc: new Set(), model: null, ocr: null, stream: null, wake: null,
   torch: false, spoken: '', spokeAt: 0, votes: {}
 };
 
@@ -33,7 +33,7 @@ export const isRunning = () => S.running;
 export const mode = () => S.mode;
 export const torchOn = () => S.torch;
 export const lastMessage = () => S.spoken;
-export const setTarget = (t) => { S.target = t.toLowerCase(); };
+export const setTarget = (t) => { S.target = t; S.tc = new Set(classesFor(t)); };
 
 export function setMode(m) {
   S.mode = m;
@@ -56,9 +56,12 @@ export async function start() {
     await video.play();
     canvas.width = video.videoWidth;
     canvas.height = video.videoHeight;
+    small.width = 416;
+    small.height = Math.round((416 * video.videoHeight) / video.videoWidth);
     S.model ??= await cocoSsd.load({ base: 'mobilenet_v2' });
     try { S.wake = await navigator.wakeLock?.request('screen'); } catch { /* không bắt buộc */ }
     S.running = true;
+    setLive(true);
     setEngine(`Chạy trên ${tf.getBackend().toUpperCase()}`);
     setStatus('Đã sẵn sàng.', 'ok');
     speak('Sẵn sàng', 'now');
@@ -76,6 +79,7 @@ export async function start() {
 
 export function stop() {
   S.running = false;
+  setLive(false);
   S.stream?.getTracks().forEach((t) => t.stop());
   S.stream = null;
   S.torch = false;
@@ -113,16 +117,16 @@ async function loop() {
 async function step() {
   const m = S.mode;
   if (m === 'nav' || m === 'target') {
-    sctx.drawImage(video, 0, 0, 320, 240);
-    const raw = await S.model.detect(small, 8, 0.4);
-    const kx = canvas.width / 320, ky = canvas.height / 240;
-    const list = track(raw.map((p) => ({ class: p.class, bbox: [p.bbox[0] * kx, p.bbox[1] * ky, p.bbox[2] * kx, p.bbox[3] * ky] })));
+    sctx.drawImage(video, 0, 0, small.width, small.height);
+    const raw = await S.model.detect(small, 12, 0.3);
+    const k = canvas.width / small.width;
+    const list = track(clean(raw.map((p) => ({ class: p.class, score: p.score, bbox: p.bbox.map((v) => v * k) }))));
     draw(list);
     if (m === 'nav') navigate(list); else search(list);
   } else ({ color, light, money })[m]?.();
 }
 
-// ---- Theo dõi vật thể bằng IoU ----
+// ---- Lọc nhiễu và theo dõi vật thể bằng IoU ----
 const iou = (a, b) => {
   const w = Math.min(a[0] + a[2], b[0] + b[2]) - Math.max(a[0], b[0]);
   const h = Math.min(a[1] + a[3], b[1] + b[3]) - Math.max(a[1], b[1]);
@@ -131,20 +135,36 @@ const iou = (a, b) => {
   return i / (a[2] * a[3] + b[2] * b[3] - i);
 };
 
-function track(preds) {
+// Ngưỡng riêng từng lớp, bỏ khung quá nhỏ, và loại nhãn trùng trên cùng một vật (vd. vừa “ghế” vừa “sofa”).
+function clean(preds) {
   const frame = canvas.width * canvas.height;
-  S.tracks = preds.map((p) => {
-    const area = p.bbox[2] * p.bbox[3];
+  const ok = preds.filter((p) => p.score >= (CONF[p.class] ?? 0.5) && p.bbox[2] * p.bbox[3] > frame * 0.004)
+    .sort((a, b) => b.score - a.score);
+  return ok.filter((p, i) => !ok.slice(0, i).some((q) => iou(p.bbox, q.bbox) > 0.7));
+}
+
+// Vật chỉ được báo sau khi thấy ở 2 khung liên tiếp; khung bao được làm mượt; mất dấu tối đa 2 khung vẫn giữ.
+function track(preds) {
+  const frame = canvas.width * canvas.height, used = new Set(), next = [];
+  for (const p of preds) {
     let best = null, top = 0.3;
     for (const t of S.tracks) {
-      if (t.cls !== p.class) continue;
+      if (t.cls !== p.class || used.has(t)) continue;
       const v = iou(p.bbox, t.box);
       if (v > top) { top = v; best = t; }
     }
-    const growth = best ? (area - best.area) / best.area : 0;
-    return { id: best?.id ?? S.id++, cls: p.class, box: p.bbox, area, approaching: growth > 0.22 && area > frame * 0.04 };
-  });
-  return S.tracks;
+    const area = p.bbox[2] * p.bbox[3];
+    if (best) {
+      used.add(best);
+      best.approaching = (area - best.raw) / best.raw > 0.22 && area > frame * 0.04;
+      best.box = best.box.map((v, i) => v * 0.5 + p.bbox[i] * 0.5);
+      Object.assign(best, { raw: area, area: best.box[2] * best.box[3], score: p.score, hits: best.hits + 1, miss: 0 });
+      next.push(best);
+    } else next.push({ id: S.id++, cls: p.class, box: p.bbox, raw: area, area, score: p.score, hits: 1, miss: 0, approaching: false });
+  }
+  for (const t of S.tracks) if (!used.has(t) && ++t.miss <= 2) { t.approaching = false; next.push(t); }
+  S.tracks = next;
+  return next.filter((t) => t.hits >= 2);
 }
 
 function draw(list) {
@@ -154,20 +174,31 @@ function draw(list) {
   for (const o of list) {
     const [x, y, w, h] = o.box, name = DICT[o.cls] || 'Vật thể';
     const trip = TRIP.has(o.cls) && y + h > canvas.height * 0.7;
-    const hit = S.mode === 'target' && S.target && name.toLowerCase().includes(S.target);
+    const hit = S.mode === 'target' && S.tc.has(o.cls);
     const c = hit ? '#5be584' : o.approaching || HAZARD.has(o.cls) ? '#ff5a5f' : trip ? '#ffc247' : '#7fd1ff';
-    const tag = name + (o.approaching ? ' – đang tới gần' : trip ? ' – chú ý vấp' : '');
+    const tag = `${name} ${Math.round(o.score * 100)}%` + (o.approaching ? ' – đang tới gần' : trip ? ' – chú ý vấp' : '');
     const ty = y > 28 ? y - 28 : y;
     ctx.strokeStyle = c;
+    ctx.setLineDash(o.miss ? [8, 6] : []);
     ctx.strokeRect(x, y, w, h);
     ctx.fillStyle = c;
     ctx.fillRect(x, ty, ctx.measureText(tag).width + 12, 26);
     ctx.fillStyle = '#000';
     ctx.fillText(tag, x + 6, ty + 20);
   }
+  ctx.setLineDash([]);
 }
 
 const sideOf = (pan, t) => (pan < -t ? 'bên trái' : pan > t ? 'bên phải' : 'phía trước');
+
+// Khoảng cách theo mô hình lỗ kim: d = f·H/h, H là chiều cao điển hình của vật, f ≈ 1,07 × chiều cao khung (góc nhìn dọc ≈ 50°).
+// Khi giữ máy dọc, cạnh dài là chiều cao nên dùng hệ số 0,8. Khung bao bị cắt mép thì không ước lượng.
+function meters(o) {
+  const H = HEIGHT[o.cls], [, y, , h] = o.box;
+  if (!H || y < 4 || y + h > canvas.height - 4) return null;
+  return (canvas.height * (canvas.height > canvas.width ? 0.8 : 1.07) * H) / h;
+}
+const say = (m) => (m < 1 ? 'dưới 1 mét' : `khoảng ${Math.round(m * 2) / 2} mét`.replace('.', ','));
 
 // ---- Chế độ dẫn đường ----
 function navigate(list) {
@@ -178,17 +209,19 @@ function navigate(list) {
   for (const o of list.slice(0, 3)) {
     const name = DICT[o.cls];
     if (!name) continue;
-    const [x, y, w, h] = o.box, r = o.area / frame, pan = ((x + w / 2) / canvas.width) * 2 - 1;
+    const [x, y, w, h] = o.box, r = o.area / frame, m = meters(o), pan = ((x + w / 2) / canvas.width) * 2 - 1;
     const side = sideOf(pan, 0.3);
+    const far = m == null ? (r > 0.25 ? 'rất gần' : r > 0.08 ? 'ở gần' : 'ở xa') : say(m);
+    const label = o.score < 0.6 ? `Có thể là ${name.toLowerCase()}` : name;
     near = Math.max(near, r);
-    if (o.approaching || (r > 0.2 && HAZARD.has(o.cls))) {
+    if (o.approaching || (HAZARD.has(o.cls) && (m != null ? m < (o.cls === 'person' ? 1.2 : 3) : r > 0.2))) {
       alarm = true;
-      out.unshift(`Cảnh báo, ${name} đang đến gần ${side}`);
+      out.unshift(`Cảnh báo, ${label} ${o.approaching ? 'đang tiến lại, ' : ''}${far} ${side}`);
       beep(pan, 1200, 0.2);
     } else if (y + h > canvas.height * 0.75 && TRIP.has(o.cls)) {
-      out.unshift(`Chú ý vấp, ${name} dưới chân ${side}`);
+      out.unshift(`Chú ý vấp, ${label} dưới chân ${side}`);
       beep(pan, 650, 0.15);
-    } else out.push(`${name} ${r > 0.25 ? 'rất gần' : r > 0.08 ? 'ở gần' : 'ở xa'} ${side}`);
+    } else out.push(`${label} ${far} ${side}`);
   }
   if (near > 0.12 && !alarm) beep(0, 400 + Math.min(1000, near * 2000), 0.08);
   const msg = out.join('. ');
@@ -204,10 +237,16 @@ function navigate(list) {
 // ---- Chế độ tìm đồ vật ----
 function search(list) {
   if (!S.target) return setStatus('Nói “tìm” kèm tên đồ vật, ví dụ “tìm cái ghế”.');
-  const m = list.find((o) => (DICT[o.cls] || '').toLowerCase().includes(S.target));
-  if (!m) return setStatus(`Đang tìm “${S.target}”…`);
-  const pan = ((m.box[0] + m.box[2] / 2) / canvas.width) * 2 - 1;
-  const msg = `Thấy ${DICT[m.cls].toLowerCase()} ${sideOf(pan, 0.25)}`;
+  if (!S.tc.size) {
+    const msg = `Chưa nhận diện được “${S.target}”. Hãy thử gọi tên khác, ví dụ ghế, bàn, chai, điện thoại.`;
+    setStatus(msg, 'alert');
+    if (Date.now() - S.spokeAt > 6000) { speak(msg, 'now'); S.spokeAt = Date.now(); }
+    return;
+  }
+  const o = list.find((x) => S.tc.has(x.cls));
+  if (!o) return setStatus(`Đang tìm “${S.target}”…`);
+  const pan = ((o.box[0] + o.box[2] / 2) / canvas.width) * 2 - 1, m = meters(o);
+  const msg = `Thấy ${DICT[o.cls].toLowerCase()} ${m == null ? '' : say(m) + ' '}${sideOf(pan, 0.25)}`;
   setStatus(msg, 'ok');
   beep(pan, 1300, 0.12);
   const now = Date.now();

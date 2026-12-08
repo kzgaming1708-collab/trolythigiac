@@ -1,4 +1,5 @@
-// Cập nhật giao diện. Module này không phụ thuộc module nào khác.
+// Cập nhật giao diện. Chỉ phụ thuộc config.js.
+import { HINTS } from './config.js';
 export const $ = (id) => document.getElementById(id);
 
 /** level: '' | 'ok' | 'alert' */
@@ -14,4 +15,7 @@ export function markMode(mode) {
   document.querySelectorAll('[data-mode]').forEach((b) =>
     b.setAttribute('aria-checked', String(b.dataset.mode === mode)));
   $('reticle').hidden = !(mode === 'color' || mode === 'money');
+  $('hint').textContent = HINTS[mode];
 }
+
+export const setLive = (on) => $('viewport').classList.toggle('live', on);

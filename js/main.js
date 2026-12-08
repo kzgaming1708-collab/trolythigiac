@@ -76,6 +76,7 @@ function run(c) {
   else if (has(c, 'dẫn đường', 'đi đường')) setMode('nav');
   else if (has(c, 'khẩn cấp', 'cứu', 'vị trí')) sos();
   else if (has(c, 'nhanh', 'chậm', 'tốc độ')) cycleRate();
+  else if (has(c, 'tương phản')) $('contrast').click();
   else if (has(c, 'bắt đầu')) { if (!V.isRunning()) toggle(); }
   else if (has(c, 'dừng')) { if (V.isRunning()) toggle(); }
   else speak('Chưa hiểu lệnh. Hãy nói lại.', 'now');
@@ -134,4 +135,22 @@ $('stealth').onclick = (e) => {
 document.addEventListener('click', unlock, { once: true });
 document.addEventListener('touchstart', unlock, { once: true, passive: true });
 if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
+// ---- Hiển thị: tương phản cao và cỡ chữ ----
+const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const put = (k, v) => { try { localStorage.setItem(k, v); } catch { /* bỏ qua */ } };
+function applyContrast(on, say = false) {
+  document.documentElement.dataset.contrast = on ? 'high' : '';
+  $('contrast').setAttribute('aria-pressed', on);
+  put('contrast', on ? '1' : '0');
+  if (say) speak(on ? 'Đã bật tương phản cao' : 'Đã tắt tương phản cao', 'now');
+}
+function applySize(v) {
+  document.documentElement.style.setProperty('--fs', `${v}%`);
+  $('size').value = v;
+  put('size', v);
+}
+$('contrast').onclick = () => applyContrast($('contrast').getAttribute('aria-pressed') !== 'true', true);
+$('size').onchange = () => applySize($('size').value);
+applyContrast(get('contrast') === '1');
+applySize(['100', '125', '150'].includes(get('size')) ? get('size') : '100');
 markMode('nav');
