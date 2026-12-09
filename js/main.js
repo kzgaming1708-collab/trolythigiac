@@ -1,13 +1,14 @@
 // Điểm vào: nối giao diện, giọng nói, cử chỉ và các module xử lý. Một trợ lý duy nhất, không có chế độ để chọn.
 import { $, setStatus, setListening } from './ui.js';
-import { speak, unlock, setRate, beep, haptic, silence } from './audio.js';
-import { parseIntent } from './intent.js';
+import { speak, unlock, setRate, beep, haptic, silence, isSpeaking } from './audio.js';
+import { parseIntent, hasWake, stripWake } from './intent.js';
+import * as G from './guardian.js';
 import * as V from './vision.js';
 
 const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const put = (k, v) => { try { localStorage.setItem(k, v); } catch { /* bỏ qua */ } };
 
-const HELP = 'Bạn cứ nói tự nhiên. Ví dụ: phía trước có gì. Tìm cái ghế. Đọc chữ giúp tôi. Cái này màu gì. Ở đây có sáng không. Bật đèn. Khẩn cấp. Gọi “trợ lý ơi” rồi nói lệnh. Muốn dừng thì nói trợ lý ơi dừng.';
+const HELP = 'Bạn cứ nói tự nhiên. Ví dụ: phía trước có gì. Tìm cái ghế. Đọc chữ giúp tôi. Cái này màu gì. Ở đây có sáng không. Bật đèn. Khẩn cấp. Gửi vị trí. Gọi “trợ lý ơi” rồi nói lệnh. Muốn dừng thì nói trợ lý ơi dừng.';
 
 // ---- Bắt đầu và dừng ----
 async function toggle(quiet = false) {
@@ -16,6 +17,7 @@ async function toggle(quiet = false) {
   const on = V.isRunning();
   $('toggle-text').textContent = on ? 'Dừng' : 'Bắt đầu';
   $('toggle').dataset.on = on;
+  if (on) G.startJournal(V.lastMessage); else G.stopJournal();
   if (!on) syncTorch();
 }
 async function ensure() {
@@ -62,33 +64,80 @@ $('size').onchange = () => applySize($('size').value);
 $('contrast').onclick = () => applyContrast(!isOn('contrast'), true);
 $('saver').onclick = () => applySaver(!isOn('saver'), true);
 $('torch').onclick = async () => { if (await ensure()) { await V.toggleTorch(); syncTorch(); } };
-$('open-settings').onclick = () => $('settings').showModal();
+V.setCamera(get('cam') || '');
+$('open-settings').onclick = async () => {
+  $('settings').showModal();
+  try { // danh sách camera, ví dụ GoPro cắm làm webcam
+    const ds = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === 'videoinput'), sel = $('cam-sel');
+    sel.replaceChildren(new Option('Mặc định (camera sau)', ''), ...ds.map((d, i) => new Option(d.label || `Camera ${i + 1}`, d.deviceId)));
+    sel.value = get('cam') || '';
+  } catch { /* không bắt buộc */ }
+};
+$('cam-sel').onchange = async (e) => {
+  put('cam', e.target.value); V.setCamera(e.target.value);
+  if (V.isRunning()) { await toggle(true); await toggle(true); }
+};
+$('g-link').value = G.link();
+$('g-share').onclick = async () => {
+  G.enable();
+  try { await navigator.share({ title: 'Theo dõi người thân', text: 'Mở liên kết này để xem vị trí và nhận cảnh báo SOS', url: G.link() }); }
+  catch { try { await navigator.clipboard.writeText(G.link()); } catch { /* người dùng tự chép */ } }
+};
+$('g-test').onclick = () => { G.enable(); G.share('loc', 'Tin nhắn thử', false).then(() => speak('Đã gửi thử cho người bảo trợ', 'now')); };
+if (new URLSearchParams(location.search).has('nut')) document.documentElement.dataset.ui = 'buttons';
 $('close-settings').onclick = () => $('settings').close();
 $('settings').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 
-// ---- Khẩn cấp ----
-function sos() {
+// ---- Khẩn cấp: gửi vị trí cho người bảo trợ, lặp mỗi phút (tối đa 10 lần) cho đến khi người dùng nói “không sao” ----
+let sosT = 0, fallT = 0, armAt = 0, lastMove = 0;
+async function sos(reason = 'Người dùng gọi khẩn cấp') {
   unlock();
   haptic('danger');
-  if (!navigator.geolocation) return speak('Thiết bị không hỗ trợ định vị.', 'now');
-  speak('Đang lấy vị trí khẩn cấp', 'now');
-  setStatus('Đang lấy vị trí GPS…', 'alert');
-  navigator.geolocation.getCurrentPosition((p) => {
-    const a = p.coords.latitude.toFixed(5), o = p.coords.longitude.toFixed(5);
-    const text = `Tôi cần trợ giúp. Vị trí của tôi: https://maps.google.com/?q=${a},${o}`;
-    setStatus(text, 'alert');
-    speak(`Đã xác định vị trí. Vĩ độ ${a}, kinh độ ${o}`, 'now');
-    navigator.share?.({ title: 'Yêu cầu trợ giúp', text }).catch(() => {});
-  }, () => {
-    setStatus('Không lấy được vị trí. Kiểm tra quyền truy cập vị trí.', 'alert');
-    speak('Không lấy được vị trí.', 'now');
-  }, { enableHighAccuracy: true, timeout: 10000 });
+  clearInterval(sosT);
+  armAt = Date.now() + 6000; // bỏ qua tiếng nói trong lúc trợ lý đang đọc, tránh nghe nhầm chính nó
+  setStatus('Đang gửi tín hiệu khẩn cấp…', 'alert');
+  speak('Đang gửi vị trí khẩn cấp', 'now');
+  let n = 0;
+  const send = async () => {
+    const c = await G.share('sos', reason, true), t = c ? `Vĩ độ ${c.latitude.toFixed(4)}, kinh độ ${c.longitude.toFixed(4)}` : 'Không lấy được vị trí';
+    setStatus(`${G.enabled() ? 'Đã gửi cho người bảo trợ.' : 'Chưa kết nối người bảo trợ.'} ${t}`, 'alert');
+    if (!n++) speak(G.enabled() ? 'Đã gửi vị trí cho người bảo trợ. Nếu ổn, hãy nói tôi ổn.' : `Chưa kết nối người bảo trợ. ${t}`, 'now');
+    if (n >= 10) { clearInterval(sosT); sosT = 0; }
+  };
+  sosT = setInterval(send, 60000);
+  send();
 }
+const shareNow = async () => {
+  speak('Đang lấy vị trí', 'now');
+  const c = await G.share('loc', 'Người dùng chia sẻ vị trí', true);
+  speak(!c ? 'Không lấy được vị trí' : G.enabled() ? 'Đã gửi vị trí cho người bảo trợ' : 'Chưa kết nối người bảo trợ. Hãy nhờ người sáng mắt cài đặt giúp.', 'now');
+};
+function safe() {
+  clearTimeout(fallT); fallT = 0;
+  if (sosT) { clearInterval(sosT); sosT = 0; G.share('loc', 'Người dùng báo đã an toàn', false); }
+  speak('Đã hủy. Mừng là bạn ổn.', 'now');
+}
+
+// Phát hiện ngã: va chạm mạnh rồi nằm yên. Hỏi lại, 10 giây không ai trả lời thì tự gửi SOS.
+addEventListener('devicemotion', (e) => {
+  const g = e.accelerationIncludingGravity;
+  if (!g || g.x == null) return;
+  const a = Math.hypot(g.x, g.y, g.z);
+  if (Math.abs(a - 9.8) > 2) lastMove = Date.now();
+  if (a > 35 && !fallT && !sosT && V.isRunning()) fallT = setTimeout(() => {
+    if (Date.now() - lastMove < 2500) { fallT = 0; return; } // vẫn đang cử động: không phải ngã
+    armAt = Date.now() + 7000;
+    speak('Bạn vừa bị ngã? Nếu ổn, hãy nói tôi ổn. Sau mười giây tôi sẽ gọi khẩn cấp.', 'now');
+    fallT = setTimeout(() => { fallT = 0; sos('Phát hiện có thể bị ngã và không phản hồi'); }, 10000);
+  }, 3000);
+}, { passive: true });
 
 // ---- Thực hiện ý định ----
 async function act(i) {
   switch (i.type) {
     case 'sos': return sos();
+    case 'safe': return safe();
+    case 'share': return shareNow();
     case 'repeat': return speak(V.lastMessage() || $('status').textContent, 'now');
     case 'speed': return cycleRate();
     case 'contrast': return applyContrast(!isOn('contrast'), true);
@@ -147,13 +196,16 @@ function startWake() {
     rec.onend = () => { listening = false; if (wakeOn) setTimeout(startWake, 400); }; // trình duyệt tự ngắt sau một lúc, nên nghe lại
     rec.onresult = (e) => {
       const r = e.results[e.results.length - 1];
-      if (!r.isFinal) return;
-      const text = r[0].transcript.trim(), called = /tr[ợo]\s*l[ýy]/i.test(text);
-      if (mode !== 'ask' && !called) return;
-      const cmd = text.replace(/tr[ợo]\s*l[ýy](\s*ơi)?/gi, '').trim();
-      if (!cmd) return askFor(); // chỉ gọi tên: báo bằng tiếng bíp rồi chờ lệnh
+      if (!r.isFinal || isSpeaking()) return; // micro đang thu chính giọng đọc của trợ lý: bỏ qua
+      const alts = Array.from(r, (a) => a.transcript.trim()), conf = r[0].confidence;
+      const urgent = (fallT || sosT) && Date.now() > armAt && alts.some((t) => parseIntent(t).type === 'safe');
+      const called = alts.find(hasWake);
+      if (mode !== 'ask' && !called && !urgent) return;
+      if (conf && conf < 0.45 && !urgent) return; // nghe không chắc (ồn): bỏ qua thay vì làm bừa
+      const cands = (urgent && !called ? alts : alts.map(stripWake)).filter(Boolean);
+      if (!cands.length) return askFor(); // chỉ gọi tên: bíp rồi chờ lệnh
       mode = 'wake'; setListening(false); clearTimeout(askT);
-      run(cmd);
+      run(cands.find((t) => parseIntent(t).type !== 'unknown') ?? cands[0]); // thử cả các phương án nhận dạng khác
     };
     rec.onerror = (e) => {
       if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { wakeOn = false; speak('Chưa được cấp quyền micro.', 'now'); }
@@ -203,7 +255,7 @@ addEventListener('touchend', (e) => {
 $('toggle').onclick = () => toggle();
 $('ask').onclick = listen;
 $('look').onclick = () => { unlock(); act({ type: 'describe' }); };
-$('sos').onclick = sos;
+$('sos').onclick = () => sos();
 document.addEventListener('click', unlock, { once: true });
 document.addEventListener('touchstart', unlock, { once: true, passive: true });
 if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();

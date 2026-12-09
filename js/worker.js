@@ -65,7 +65,7 @@ async function runYolo(bmp, thr) {
   r.sort((a, b) => b.score - a.score);
   const keep = [];
   for (const p of r) if (!keep.some((q) => q.class === p.class && iou(p.bbox, q.bbox) > 0.5)) keep.push(p);
-  return keep.slice(0, 15);
+  return keep.slice(0, 25);
 }
 
 // Độ sâu tương đối (nghịch đảo khoảng cách, lớn là gần), gộp về lưới 18×18.

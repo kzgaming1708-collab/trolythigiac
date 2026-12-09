@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="vi"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Người bảo trợ</title>
+<style>
+body{margin:0;background:#fff;color:#101828;font:18px/1.5 system-ui,"Segoe UI",Roboto,sans-serif}
+main{max-width:760px;margin:auto;padding:16px}
+h1{font-size:1.5rem;margin:0 0 4px}.muted{color:#475467;margin:0 0 12px}
+#alert{background:#a4161a;color:#fff;padding:16px;border-radius:12px;margin:12px 0;font-weight:600}
+#alert button{margin-top:8px}
+button{font:inherit;padding:10px 16px;border-radius:10px;border:2px solid #12355b;background:#12355b;color:#fff}
+iframe{width:100%;height:320px;border:2px solid #d0d5dd;border-radius:12px;background:#f4f6f9}
+ol{list-style:none;padding:0}li{padding:10px 12px;border-bottom:1px solid #d0d5dd}li.sos{background:#fdeaea;border-left:6px solid #a4161a}
+li small{color:#475467;display:block}a{color:#0b63c4}code{background:#f4f6f9;padding:2px 6px;border-radius:6px}
+</style></head><body><main>
+<h1>Theo dõi người thân</h1>
+<p id="state" class="muted">Đang kết nối…</p>
+<div id="alert" hidden><span id="alert-text"></span><br><button id="stop" type="button">Đã biết, tắt chuông</button></div>
+<button id="enable" type="button">Bật cảnh báo âm thanh và thông báo</button>
+<h2>Vị trí gần nhất</h2>
+<iframe id="map" title="Bản đồ Google" loading="lazy"></iframe>
+<p><a id="open" href="#" target="_blank" rel="noopener">Mở trong Google Maps</a></p>
+<h2>Nhật ký đi đường</h2>
+<ol id="log"></ol>
+<p class="muted">Muốn nhận thông báo đẩy khi đóng trang này, cài ứng dụng ntfy và đăng ký kênh <code id="topic"></code>. Nhật ký lưu trên trình duyệt này, nguồn tin giữ khoảng 12 giờ.</p>
+</main>
+<script>
+const code = location.hash.slice(1), $ = (i) => document.getElementById(i), KEY = 'g-' + code;
+const ICON = { sos: '🆘', loc: '📍', log: '🚶' };
+let items = [], last = 0, ctx, ring = 0;
+try { items = JSON.parse(localStorage.getItem(KEY) || '[]'); } catch {}
+if (!code) { $('state').textContent = 'Thiếu mã kết nối. Hãy mở đúng liên kết người thân đã gửi.'; throw 0; }
+$('topic').textContent = 'tgv-' + code;
+
+const when = (t) => new Date(t * 1000).toLocaleString('vi-VN');
+const pos = (m) => { const r = /(-?\d+\.\d+), (-?\d+\.\d+)/.exec(m || ''); return r ? [r[1], r[2]] : null; };
+function draw() {
+  $('log').replaceChildren(...items.slice(0, 100).map((d) => {
+    const li = document.createElement('li'), p = pos(d.message), s = document.createElement('small');
+    li.className = d.kind; li.textContent = `${ICON[d.kind] || ''} ${d.message}`;
+    s.textContent = when(d.time);
+    if (p) { const a = document.createElement('a'); a.href = `https://maps.google.com/?q=${p[0]},${p[1]}`; a.target = '_blank'; a.rel = 'noopener'; a.textContent = ' Xem bản đồ'; s.append(a); }
+    li.append(s); return li;
+  }));
+  const p = items.map((d) => pos(d.message)).find(Boolean);
+  if (p) { $('map').src = `https://maps.google.com/maps?q=${p[0]},${p[1]}&z=17&output=embed`; $('open').href = `https://maps.google.com/?q=${p[0]},${p[1]}`; }
+}
+function beep() { try { ctx ??= new AudioContext(); const o = ctx.createOscillator(); o.frequency.value = 880; o.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.4); } catch {} }
+function alarm(d) {
+  $('alert').hidden = false; $('alert-text').textContent = `SOS lúc ${when(d.time)}: ${d.message}`;
+  clearInterval(ring); ring = setInterval(beep, 900); navigator.vibrate?.([300, 100, 300]);
+  try { new Notification('SOS: người thân cần giúp', { body: d.message }); } catch {}
+}
+$('stop').onclick = () => { clearInterval(ring); $('alert').hidden = true; };
+$('enable').onclick = () => { ctx ??= new AudioContext(); beep(); Notification?.requestPermission?.(); };
+
+function tick() {
+  if (!last) return;
+  const m = Math.round((Date.now() / 1000 - last) / 60);
+  $('state').textContent = `Cập nhật lần cuối ${m < 1 ? 'vừa xong' : m + ' phút trước'}`;
+}
+setInterval(tick, 20000);
+
+const es = new EventSource(`https://ntfy.sh/tgv-${code}/sse?since=12h`);
+es.onopen = () => { $('state').textContent = last ? $('state').textContent : 'Đã kết nối, chưa có tin nào'; };
+es.onerror = () => { $('state').textContent = 'Mất kết nối, đang thử lại…'; };
+es.onmessage = (e) => {
+  const d = JSON.parse(e.data);
+  if (d.event !== 'message' || items.some((x) => x.id === d.id)) return;
+  const kind = d.tags?.[0] || 'loc';
+  const it = { id: d.id, time: d.time, kind, message: d.message };
+  items.unshift(it); items.sort((a, b) => b.time - a.time); items = items.slice(0, 300);
+  try { localStorage.setItem(KEY, JSON.stringify(items)); } catch {}
+  last = Math.max(last, d.time); tick(); draw();
+  if (kind === 'sos' && Date.now() / 1000 - d.time < 600) alarm(it);
+};
+draw();
+</script></body></html>

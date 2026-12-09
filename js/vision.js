@@ -34,10 +34,11 @@ const S = {
   focus: null, reading: false, quietUntil: 0,
   model: null, ocr: null, stream: null, wake: null, torch: false,
   spoken: '', spokeAt: 0, votes: {}, greeted: false,
-  ai: false, backend: '', walking: false, n: 0, lastAI: 0, shakeAt: 0, depthAt: 0, depthBusy: false
+  cam: '', ai: false, backend: '', walking: false, n: 0, lastAI: 0, shakeAt: 0, depthAt: 0, depthBusy: false
 };
 
 export const isRunning = () => S.running;
+export const setCamera = (id) => { S.cam = id; };
 export const torchOn = () => S.torch;
 export const lastMessage = () => S.spoken;
 
@@ -102,7 +103,7 @@ export async function start({ quiet = false } = {}) {
     }
     if (!S.ai) { await load(CDN.tf); await load(CDN.coco); }
     S.stream = await navigator.mediaDevices.getUserMedia({
-      video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
+      video: { ...(S.cam ? { deviceId: { exact: S.cam } } : { facingMode: 'environment' }), width: { ideal: 1280 }, height: { ideal: 720 } }
     });
     video.srcObject = S.stream;
     await video.play();
@@ -300,6 +301,7 @@ function track(preds) {
     } else next.push({ id: S.id++, cls: p.class, box: p.bbox, raw: area, area, score: p.score, hits: 1, miss: 0, approaching: false });
   }
   for (const t of S.tracks) if (!used.has(t) && ++t.miss <= 2) { t.approaching = false; next.push(t); }
+  for (const t of next) if (!t.miss) { (t.hist ??= []).push(rawMeters(t.cls, t.box)); if (t.hist.length > 6) t.hist.shift(); }
   S.tracks = next;
   return next.filter((t) => t.hits >= 2);
 }
@@ -331,12 +333,17 @@ const panOf = (o) => ((o.box[0] + o.box[2] / 2) / canvas.width) * 2 - 1;
 
 // Khoảng cách theo mô hình lỗ kim: d = f·H/h, H là chiều cao điển hình của vật, f ≈ 1,07 × chiều cao khung (góc nhìn dọc ≈ 50°).
 // Khi giữ máy dọc, cạnh dài là chiều cao nên dùng hệ số 0,8. Khung bao bị cắt mép thì không ước lượng.
-function meters(o) {
-  const H = HEIGHT[o.cls], [, y, , h] = o.box;
+const rawMeters = (cls, [, y, , h]) => {
+  const H = HEIGHT[cls];
   if (!H || y < 4 || y + h > canvas.height - 4) return null;
   return (canvas.height * (canvas.height > canvas.width ? 0.8 : 1.07) * H) / h;
+};
+// Lấy trung vị của vài khung gần nhất cho số không nhảy lung tung; chưa đủ 3 lần đo ổn định thì chưa báo mét
+function meters(o) {
+  const a = (o.hist ?? []).filter((x) => x != null).sort((p, q) => p - q);
+  return a.length >= 3 ? a[a.length >> 1] : null;
 }
-const say = (m) => (m < 1 ? 'dưới 1 mét' : `khoảng ${Math.round(m * 2) / 2} mét`.replace('.', ','));
+const say = (m) => (m < 1 ? 'dưới 1 mét' : m < 4 ? `khoảng ${Math.round(m * 2) / 2} mét`.replace('.', ',') : m < 8 ? `khoảng ${Math.round(m)} mét` : 'xa, trên 8 mét'); // xa thì sai số lớn nên chỉ báo mức
 const distance = (o) => {
   const m = meters(o), r = o.area / (canvas.width * canvas.height);
   return m == null ? (r > 0.25 ? 'rất gần' : r > 0.08 ? 'ở gần' : 'ở xa') : say(m);
@@ -533,8 +540,11 @@ export async function readText() {
 // ---- Mô tả cảnh: vật thể, ánh sáng, màu ở giữa, rồi tự dò chữ ----
 export async function describe() {
   if (!S.running || S.reading) return;
-  const items = [...S.list].filter((o) => DICT[o.cls]).sort((a, b) => b.area - a.area).slice(0, 5)
-    .map((o) => `${labelOf(o).toLowerCase()} ${distance(o)} ${sideOf(panOf(o), 0.3)}`);
+  const groups = {}; // gộp theo loại để nhiều vật vẫn đọc gọn: “3 người, gần nhất …”
+  for (const o of [...S.list].filter((x) => DICT[x.cls]).sort((a, b) => b.area - a.area)) (groups[o.cls] ??= []).push(o);
+  const items = Object.values(groups).slice(0, 8).map((g) => (g.length > 1
+    ? `${g.length} ${DICT[g[0].cls].toLowerCase()}, gần nhất ${distance(g[0])} ${sideOf(panOf(g[0]), 0.3)}`
+    : `${labelOf(g[0]).toLowerCase()} ${distance(g[0])} ${sideOf(panOf(g[0]), 0.3)}`));
   let text = items.length ? `Phía trước có ${items.join(', ')}.` : 'Tôi chưa thấy vật thể quen thuộc nào.';
   text += ` ${levelOf(brightness()).replace(/^./, (c) => c.toUpperCase())}. Màu ở giữa khung hình là ${centerColor()}.`;
   S.quietUntil = Date.now() + 60000;

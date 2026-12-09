@@ -19,7 +19,9 @@ export function parseIntent(raw) {
   const word = (...k) => k.some((x) => tok.has(x));
   const phrase = (...k) => k.some((x) => n.includes(x));
 
-  if (phrase('khan cap', 'cuu toi', 'cuu voi', 'gui vi tri', 'goi giup do')) return { type: 'sos' };
+  if (phrase('khan cap', 'cuu toi', 'cuu voi', 'goi giup do')) return { type: 'sos' };
+  if (phrase('khong sao', 'toi on', 'toi khoe', 'minh on')) return { type: 'safe' };
+  if (phrase('gui vi tri', 'vi tri cua toi', 'dang o dau')) return { type: 'share' };
   if (phrase('nhac lai', 'noi lai', 'doc lai', 'lap lai')) return { type: 'repeat' };
   if (phrase('tat den')) return { type: 'torch_off' };
   if (phrase('bat den', 'mo den', 'den pin')) return { type: 'torch_on' };
@@ -37,3 +39,8 @@ export function parseIntent(raw) {
   if (word('dung') || phrase('tam dung', 'ket thuc')) return { type: 'stop' };
   return { type: 'unknown' };
 }
+
+// Câu gọi “trợ lý ơi”, chấp nhận các kiểu nhận dạng sai thường gặp (chợ lý, trở lý, trợ lí…)
+const W = '(?:tr[ợờởỡọ]|ch[ợờởỡọ]|tro|cho)\\s*l[ýíỳỷỹyi](?![\\p{L}])(?:\\s*ơi)?';
+export const hasWake = (t) => new RegExp(W, 'iu').test(t);
+export const stripWake = (t) => t.replace(new RegExp(W, 'giu'), '').replace(/^[\s,.!?]+/, '').replace(/\s+/g, ' ').trim();

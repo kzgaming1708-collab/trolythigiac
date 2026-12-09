@@ -111,3 +111,13 @@ Huấn luyện nhận diện tiền: chụp khoảng 100–200 ảnh mỗi mện
 - Dùng gia tốc kế để biết đang đi hay đứng: đang đi thì chỉ đọc vật gần; đứng yên và cảnh không đổi thì quét thưa lại để tiết kiệm pin.
 - Khung bị rung hoặc nhòe được bỏ qua, và trợ lý nhắc giữ máy ổn định.
 - Service worker (`sw.js`) lưu giao diện, thư viện và mô hình để chạy ngoại tuyến. Khi sửa mã, đổi `V` trong `sw.js` nếu cần buộc làm mới bộ nhớ.
+
+## Nâng cấp v5: giọng nói hoàn toàn, người bảo trợ
+
+- **Không cần nút:** nút điều khiển và SOS được ẩn, mọi thao tác bằng giọng nói. Thêm `?nut=1` vào địa chỉ để hiện nút khi thử nghiệm. Giao diện nền trắng, chữ lớn.
+- **Người bảo trợ:** người sáng mắt mở Cài đặt, bấm Chia sẻ liên kết và gửi cho người bảo trợ. Trang `guardian.html` hiện vị trí trên Google Maps, nhật ký đi đường (mỗi 3 phút một điểm) và chuông SOS. Muốn nhận thông báo đẩy khi đóng trang thì cài ứng dụng ntfy và đăng ký kênh `tgv-<mã>` hiển thị trên trang. Dữ liệu đi qua ntfy.sh; mã ngẫu nhiên 20 ký tự là khoá bí mật của kênh. Bản miễn phí giới hạn 250 tin mỗi ngày, nên không theo dõi từng giây; muốn thật sự trực tiếp thì tự dựng máy chủ ntfy hoặc dùng Firebase.
+- **SOS:** gửi vị trí GPS chính xác cho người bảo trợ, lặp mỗi phút tới khi nói “tôi ổn”. Phát hiện ngã (va chạm mạnh rồi nằm yên) thì hỏi lại, 10 giây không trả lời sẽ tự gửi SOS.
+- **Nghe tiếng Việt:** thử cả 5 phương án nhận dạng, chấp nhận câu gọi bị nhận sai (“chợ lý”, “trở lí”…), bỏ qua kết quả kém chắc chắn và tiếng của chính trợ lý.
+- **Khoảng cách:** lấy trung vị 6 khung gần nhất, chỉ báo mét khi đủ 3 lần đo, từ 8 mét trở lên chỉ báo “xa”.
+- **Nhiều vật:** mô tả cảnh gộp theo loại (“3 người, gần nhất …”), tối đa 8 nhóm.
+- **GoPro, tai nghe:** chọn camera trong Cài đặt. Tai nghe Bluetooth dùng làm loa và micro qua hệ điều hành.

@@ -1,9 +1,6 @@
-:root{color-scheme:light dark;
+:root{color-scheme:light;
   --bg:#f4f6f9;--surface:#fff;--ink:#101828;--muted:#475467;--line:#d0d5dd;--line-strong:#98a2b3;
   --accent:#12355b;--accent-ink:#fff;--alert:#a4161a;--alert-bg:#fdeaea;--ok:#146c2e;--stop:#b3261e;--focus:#0b63c4;--r:10px}
-@media (prefers-color-scheme:dark){:root{
-  --bg:#0b1119;--surface:#141c27;--ink:#edf1f6;--muted:#a8b3c2;--line:#2c394a;--line-strong:#4a5b72;
-  --accent:#8fbbee;--accent-ink:#0b1119;--alert:#ffb3b3;--alert-bg:#3b1519;--ok:#7fdc9a;--focus:#8fbbee}}
 /* Tương phản cao cho người nhìn kém */
 :root[data-contrast=high]{--bg:#000;--surface:#000;--ink:#fff;--muted:#fff;--line:#fff;--line-strong:#fff;--accent:#ffe14d;--accent-ink:#000;
   --alert:#fff;--alert-bg:#5a0000;--ok:#7dff9a;--stop:#c00000;--focus:#7dd3ff}
@@ -106,3 +103,9 @@ p{margin:0 0 8px}
   main{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(300px,1fr);gap:24px;align-items:start;padding-inline:24px}
   .dock{position:static;margin:0;padding:0;border:0;background:none}
 }
+
+/* Chế độ giọng nói: không có nút, chỉ camera và dòng trạng thái lớn. Thêm ?nut=1 vào địa chỉ để hiện nút khi thử nghiệm. */
+html:not([data-ui=buttons]) .dock,html:not([data-ui=buttons]) #sos{display:none}
+.status{padding:20px}
+#status{font-size:1.6rem;line-height:1.4;font-weight:600}
+#g-link{width:100%;box-sizing:border-box;padding:10px;margin:8px 0;font:inherit;border:1px solid var(--line-strong);border-radius:var(--r)}
