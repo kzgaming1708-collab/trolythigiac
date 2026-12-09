@@ -1,6 +1,6 @@
 // Cấu hình dùng chung: từ điển nhãn COCO-SSD sang tiếng Việt, nhóm vật thể nguy hiểm, ngưỡng tin cậy.
 
-export const HAZARD = new Set(['car', 'truck', 'bus', 'motorcycle', 'train', 'person', 'bicycle', 'dog']);
+export const HAZARD = new Set(['car', 'truck', 'bus', 'motorcycle', 'train', 'person', 'bicycle', 'dog', 'pole', 'pothole', 'stairs', 'curb']);
 export const TRIP = new Set(['chair', 'couch', 'potted plant', 'suitcase', 'backpack', 'bottle', 'bowl', 'cat', 'dog']);
 
 export const DICT = {
@@ -18,7 +18,9 @@ export const DICT = {
   laptop: 'Máy tính xách tay', mouse: 'Chuột máy tính', remote: 'Điều khiển', keyboard: 'Bàn phím', 'cell phone': 'Điện thoại',
   microwave: 'Lò vi sóng', oven: 'Lò nướng', toaster: 'Máy nướng bánh', sink: 'Bồn rửa', refrigerator: 'Tủ lạnh',
   book: 'Quyển sách', clock: 'Đồng hồ', vase: 'Bình hoa', scissors: 'Cái kéo', 'teddy bear': 'Gấu bông',
-  'hair drier': 'Máy sấy tóc', toothbrush: 'Bàn chải đánh răng'
+  'hair drier': 'Máy sấy tóc', toothbrush: 'Bàn chải đánh răng',
+  // Lớp riêng cho đường phố Việt Nam, chỉ có khi dùng mô hình tự huấn luyện (models/labels.json)
+  pole: 'Cột điện', pothole: 'Ổ gà', stairs: 'Bậc thang', curb: 'Bậc vỉa hè'
 };
 
 // Ngưỡng tin cậy riêng cho từng lớp (mặc định 0,5). Lớp dễ nhầm có ngưỡng cao hơn.

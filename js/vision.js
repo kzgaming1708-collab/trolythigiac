@@ -3,6 +3,7 @@
 import { DICT, HAZARD, TRIP, CONF, HEIGHT, classesFor } from './config.js';
 import { speak, beep, haptic, isSpeaking } from './audio.js';
 import { $, setStatus, setPhase, setEngine, setLive, setReticle } from './ui.js';
+import * as AI from './ai.js';
 
 const CDN = {
   tf: 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.10.0/dist/tf.min.js',
@@ -32,7 +33,8 @@ const S = {
   target: '', tc: new Set(), targetUntil: 0, hintAt: 0,
   focus: null, reading: false, quietUntil: 0,
   model: null, ocr: null, stream: null, wake: null, torch: false,
-  spoken: '', spokeAt: 0, votes: {}, greeted: false
+  spoken: '', spokeAt: 0, votes: {}, greeted: false,
+  ai: false, backend: '', walking: false, n: 0, lastAI: 0, shakeAt: 0, depthAt: 0, depthBusy: false
 };
 
 export const isRunning = () => S.running;
@@ -90,12 +92,15 @@ export function cancelFocus() {
 export async function start({ quiet = false } = {}) {
   if (S.running || S.starting) return;
   S.starting = true;
+  try { DeviceMotionEvent.requestPermission?.().catch(() => {}); } catch { /* không bắt buộc */ }
   setStatus('Đang tải mô hình nhận diện…');
   setPhase('Đang khởi động', false);
   if (!quiet) speak('Đang khởi động', 'now');
   try {
-    await load(CDN.tf);
-    await load(CDN.coco);
+    if (!S.ai) {
+      try { S.backend = (await AI.initAI()).backend; S.ai = true; } catch (e) { console.warn('Không có YOLO, dùng COCO-SSD', e); }
+    }
+    if (!S.ai) { await load(CDN.tf); await load(CDN.coco); }
     S.stream = await navigator.mediaDevices.getUserMedia({
       video: { facingMode: 'environment', width: { ideal: 1280 }, height: { ideal: 720 } }
     });
@@ -105,12 +110,12 @@ export async function start({ quiet = false } = {}) {
     canvas.height = video.videoHeight;
     small.width = 416;
     small.height = Math.round((416 * video.videoHeight) / video.videoWidth);
-    S.model ??= await cocoSsd.load({ base: 'mobilenet_v2' });
+    if (!S.ai) S.model ??= await cocoSsd.load({ base: 'mobilenet_v2' });
     await keepAwake();
     S.running = true;
     S.tracks = [];
     setLive(true);
-    setEngine(`Chạy trên ${tf.getBackend().toUpperCase()}`);
+    setEngine(S.ai ? `YOLO, chạy trên ${S.backend}` : `COCO-SSD, chạy trên ${tf.getBackend().toUpperCase()}`);
     setStatus('Đã sẵn sàng. Tôi sẽ báo vật cản phía trước.', 'ok');
     if (!quiet) speak(S.greeted ? 'Sẵn sàng' : 'Sẵn sàng. Tôi sẽ báo vật cản phía trước. Nhấn giữ màn hình để hỏi.', 'now');
     S.greeted = true;
@@ -184,16 +189,78 @@ async function step() {
   const f = S.focus;
   if (f) {
     if (now > f.until) { cancelFocus(); speak('Tiếp tục quan sát', 'queue'); return; }
-    ({ color, light, money })[f.type]();
+    await ({ color, light, money })[f.type]();
     return;
   }
-  sctx.drawImage(video, 0, 0, small.width, small.height);
-  const raw = await S.model.detect(small, 12, 0.3);
-  const k = canvas.width / small.width;
-  const list = track(clean(raw.map((p) => ({ class: p.class, score: p.score, bbox: p.bbox.map((v) => v * k) }))));
+  const diff = frameDiff();
+  if (diff > (S.walking ? 55 : 40)) { // khung bị rung hoặc nhòe do chuyển động: bỏ qua, không đoán bừa
+    if (now - S.shakeAt > 8000) { S.shakeAt = now; speak('Hình đang rung, hãy giữ máy ổn định.', 'queue'); }
+    return;
+  }
+  // Đứng yên và cảnh gần như không đổi: quét thưa lại để tiết kiệm pin
+  if (!S.walking && diff < 2.5 && now - S.lastAI < 1500 && !S.list.some((o) => HAZARD.has(o.cls))) return;
+  S.lastAI = now;
+  let raw;
+  if (S.ai) raw = await AI.detect(video, 0.3);
+  else {
+    sctx.drawImage(video, 0, 0, small.width, small.height);
+    const k = canvas.width / small.width;
+    raw = (await S.model.detect(small, 12, 0.3)).map((p) => ({ class: p.class, score: p.score, bbox: p.bbox.map((x) => x * k) }));
+  }
+  const list = track(clean(raw));
   S.list = list;
   draw(list);
   watch(list);
+  if (S.ai && !S.depthBusy && ++S.n % 4 === 0) { // độ sâu nặng hơn nên chạy thưa, không chặn vòng chính
+    S.depthBusy = true;
+    AI.depth(video).then((g) => g && depthCheck(g, list)).catch(() => {}).finally(() => { S.depthBusy = false; });
+  }
+}
+
+// ---- Biết người dùng đang đi hay đứng (gia tốc kế), và khung hình có đang rung không ----
+let energy = 0, prev = null;
+addEventListener('devicemotion', (e) => {
+  const a = e.acceleration;
+  if (!a || a.x == null) return;
+  energy = energy * 0.9 + Math.hypot(a.x, a.y, a.z) * 0.1;
+  S.walking = energy > 0.8;
+});
+function frameDiff() {
+  const d = pixels(0, 0, video.videoWidth, video.videoHeight, 32, 24);
+  let s = 0;
+  if (prev) for (let i = 1; i < d.length; i += 4) s += Math.abs(d[i] - prev[i]);
+  const v = prev ? s / (d.length / 4) : 0;
+  prev = d;
+  return v;
+}
+
+// ---- Vật lạ ở phía trước, nhờ ước lượng độ sâu ----
+// Độ sâu của mô hình chỉ là tương đối. Ta quy ra mét bằng các vật đã biết khoảng cách (d ≈ k / độ sâu), rồi tìm vùng
+// gần ở giữa khung hình mà không nằm trong khung của vật nào đã nhận ra: bậc, cột, vật lạ.
+function depthCheck(g, list) {
+  const N = 18, cw = canvas.width / N, ch = canvas.height / N, at = (x, y) => g[y * N + x];
+  const ks = [];
+  for (const o of list) {
+    const m = meters(o);
+    const x = Math.floor((o.box[0] + o.box[2] / 2) / cw), y = Math.floor((o.box[1] + o.box[3] * 0.7) / ch);
+    if (m && x >= 0 && x < N && y >= 0 && y < N) ks.push(at(x, y) * m);
+  }
+  if (!ks.length) return;
+  const k = ks.sort((a, b) => a - b)[ks.length >> 1], hits = [];
+  for (let y = 5; y <= 10; y++) for (let x = 6; x <= 11; x++) {
+    const px = (x + 0.5) * cw, py = (y + 0.5) * ch;
+    if (list.some((o) => px > o.box[0] && px < o.box[0] + o.box[2] && py > o.box[1] && py < o.box[1] + o.box[3])) continue;
+    const m = k / at(x, y);
+    if (m < 1.5) hits.push(m);
+  }
+  const now = Date.now();
+  if (hits.length < 6 || now - S.depthAt < 4000) return;
+  S.depthAt = now;
+  const msg = `Cảnh báo, có vật chưa nhận ra phía trước, ${say(hits.sort((a, b) => a - b)[hits.length >> 1])}`;
+  setStatus(msg, 'alert');
+  speak(msg, 'urgent');
+  beep(0, 1200, 0.2);
+  haptic('danger');
 }
 
 // ---- Lọc nhiễu và theo dõi vật thể bằng IoU ----
@@ -296,7 +363,7 @@ function watch(list) {
       warn = true;
       out.unshift(`Chú ý vấp, ${label} dưới chân ${side}`);
       beep(pan, 650, 0.15);
-    } else if (!searching) out.push(`${label} ${far} ${side}`);
+    } else if (!searching && (!S.walking || r > 0.12)) out.push(`${label} ${far} ${side}`); // đang đi: chỉ báo vật gần
   }
 
   // Đang tìm đồ vật: thêm thông báo khi thấy vật
@@ -386,7 +453,11 @@ function light() {
 }
 
 // ---- Tiền polymer Việt Nam (thử nghiệm, phân loại theo màu chủ đạo) ----
-function money() {
+async function money() {
+  if (S.ai) { // ưu tiên bộ phân loại đã huấn luyện nếu có models/money.onnx
+    const r = await AI.money(video).catch(() => null);
+    if (r) return r.p > 0.7 ? announce('money', r.label, (x) => `Có thể là ${x}. Hãy kiểm tra lại nếu cần.`) : setStatus('Đặt tờ tiền vào giữa khung hình, giữ máy thẳng.');
+  }
   const w = video.videoWidth, h = video.videoHeight;
   const [r, g, b] = mean(pixels(w * 0.2, h * 0.2, w * 0.6, h * 0.6, 200, 150), 16);
   let d = '';
@@ -402,13 +473,37 @@ function money() {
 // strict: chỉ giữ từ có độ tin cậy cao, dùng khi tự dò chữ trong lúc mô tả để không đọc ký tự rác.
 async function recognize(strict) {
   await load(CDN.ocr);
+  const w = video.videoWidth, h = video.videoHeight;
+  ocrCanvas.width = w; ocrCanvas.height = h;
+  // Lấy 5 khung liên tiếp, chọn khung nét nhất (độ nét = trung bình độ chênh sáng giữa các điểm lân cận)
+  let best = null;
+  for (let i = 0; i < 5; i++) {
+    const d = pixels(0, 0, w, h, 160, 120), e = new Float32Array(19200);
+    let s = 0;
+    for (let y = 1; y < 119; y++) for (let x = 1; x < 159; x++) {
+      const j = y * 160 + x;
+      s += e[j] = Math.abs(d[(j + 1) * 4 + 1] - d[(j - 1) * 4 + 1]) + Math.abs(d[(j + 160) * 4 + 1] - d[(j - 160) * 4 + 1]);
+    }
+    s /= 19200;
+    if (!best || s > best.s) {
+      best = { s, e };
+      octx.filter = 'grayscale(1) contrast(1.35)'; // trình duyệt nào không hỗ trợ thì bỏ qua
+      octx.drawImage(video, 0, 0);
+      octx.filter = 'none';
+    }
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  if (best.s < 3) return { text: '', ok: false, blur: true }; // quá mờ: không đoán chữ
+  // Cắt vùng có nhiều nét (chữ) để nhận dạng nhanh và ít rác hơn
+  let x0 = 160, y0 = 120, x1 = 0, y1 = 0, n = 0;
+  for (let y = 1; y < 119; y++) for (let x = 1; x < 159; x++) if (best.e[y * 160 + x] > best.s * 3) {
+    n++; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  const p = 8, ax = Math.max(0, x0 - p), ay = Math.max(0, y0 - p), bx = Math.min(160, x1 + p), by = Math.min(120, y1 + p);
+  const rect = n > 40 && (bx - ax) * (by - ay) < 160 * 120 * 0.85
+    ? { left: ax * w / 160, top: ay * h / 120, width: (bx - ax) * w / 160, height: (by - ay) * h / 120 } : null;
   S.ocr ??= await Tesseract.createWorker('vie');
-  ocrCanvas.width = video.videoWidth;
-  ocrCanvas.height = video.videoHeight;
-  octx.filter = 'grayscale(1) contrast(1.35)'; // tăng tương phản giúp nhận dạng tốt hơn (trình duyệt nào không hỗ trợ thì bỏ qua)
-  octx.drawImage(video, 0, 0);
-  octx.filter = 'none';
-  const { data } = await S.ocr.recognize(ocrCanvas);
+  const { data } = await S.ocr.recognize(ocrCanvas, rect ? { rectangle: rect } : {});
   const min = strict ? 65 : 45;
   const text = (data.words?.length
     ? data.words.filter((w) => w.confidence >= min && /[\p{L}\p{N}]/u.test(w.text)).map((w) => w.text).join(' ')
@@ -425,9 +520,9 @@ export async function readText() {
   speak('Đang đọc chữ', 'now');
   setStatus('Đang nhận dạng chữ…');
   try {
-    const { text, ok } = await recognize(false);
+    const { text, ok, blur } = await recognize(false);
     if (ok) { setStatus(text, 'ok'); speak(`Nội dung: ${text}`, 'now'); S.spoken = text; }
-    else { setStatus('Không thấy chữ rõ ràng. Hãy đưa văn bản lại gần và giữ máy ổn định.'); speak('Không thấy chữ rõ ràng. Hãy đưa văn bản lại gần và giữ máy ổn định.', 'now'); }
+    else { const m = blur ? 'Hình đang mờ. Hãy giữ máy ổn định rồi thử lại.' : 'Không thấy chữ rõ ràng. Hãy đưa văn bản lại gần và giữ máy ổn định.'; setStatus(m); speak(m, 'now'); }
   } catch (e) {
     console.error(e);
     setStatus('Không đọc được chữ. Kiểm tra kết nối mạng và thử lại.', 'alert');

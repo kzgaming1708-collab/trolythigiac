@@ -178,3 +178,6 @@ $('sos').onclick = sos;
 document.addEventListener('click', unlock, { once: true });
 document.addEventListener('touchstart', unlock, { once: true, passive: true });
 if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
+
+// Chạy ngoại tuyến: lưu mô hình và thư viện vào máy sau lần tải đầu
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});

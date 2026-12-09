@@ -8,7 +8,7 @@ Không có chế độ để chọn. Sau khi bắt đầu, trợ lý luôn quan 
 
 | Nói | Trợ lý làm gì | Phương pháp |
 |---|---|---|
-| (luôn chạy) | Báo vật thể, trái/phải, gần/xa, vật đang tới gần, vật dễ gây vấp | COCO-SSD (MobileNetV2), theo dõi IoU |
+| (luôn chạy) | Báo vật thể, trái/phải, gần/xa, vật đang tới gần, vật dễ gây vấp, vật lạ ở phía trước | YOLO (ONNX Runtime Web) + ước lượng độ sâu, theo dõi IoU |
 | “Phía trước có gì?” | Mô tả vật thể, độ sáng, màu ở giữa, rồi tự dò và đọc chữ nếu có | Tổng hợp các bộ trên + Tesseract.js |
 | “Tìm cái ghế”, “Điện thoại ở đâu?” | Dẫn hướng bằng âm báo trái/phải tới vật được gọi tên | COCO-SSD |
 | “Đọc chữ giúp tôi” | Chụp một khung hình và đọc thành tiếng | Tesseract.js, ngôn ngữ `vie` |
@@ -71,3 +71,43 @@ Chạy ngoại tuyến (service worker), mô hình ước lượng độ sâu, h
 - Smilkov, D. et al. (2019). *TensorFlow.js: Machine Learning for the Web and Beyond*. SysML.
 - Smith, R. (2007). *An Overview of the Tesseract OCR Engine*. ICDAR.
 - W3C (2023). *Web Content Accessibility Guidelines (WCAG) 2.2*.
+
+## Nâng cấp v4: chính xác hơn và nhẹ hơn
+
+Ứng dụng vẫn chạy khi chưa có mô hình nào: không thấy `models/yolo.onnx` thì tự lùi về COCO-SSD như bản trước.
+
+### Chuẩn bị mô hình (thư mục `models/`)
+
+| Tệp | Bắt buộc | Nội dung |
+|---|---|---|
+| `yolo.onnx` | Có (nếu muốn dùng YOLO) | YOLOv8n hoặc YOLO11n, đầu vào 416×416 |
+| `labels.json` | Không | Mảng tên lớp, dùng khi huấn luyện thêm lớp (cột điện, ổ gà, bậc thang, bậc vỉa hè). Không có thì dùng 80 lớp COCO |
+| `money.onnx`, `money.json` | Không | Bộ phân loại tiền và mảng tên mệnh giá, ví dụ `["10.000 đồng","20.000 đồng"]` |
+
+Xuất mô hình bằng Ultralytics (nên dùng bản nén để nhẹ và nhanh):
+
+```
+yolo export model=yolov8n.pt format=onnx imgsz=416 half=True    # fp16, hợp WebGPU
+yolo export model=yolov8n.pt format=onnx imgsz=416 int8=True    # int8, hợp WASM
+```
+
+Đổi tên kết quả thành `models/yolo.onnx`. Mô hình độ sâu Depth Anything V2 Small (bản lượng tử hoá) tự tải từ Hugging Face ở lần chạy đầu rồi được lưu lại.
+
+Huấn luyện thêm lớp Việt Nam: chụp và gán nhãn ảnh (Roboflow, CVAT), huấn luyện `yolo detect train data=vn.yaml model=yolov8n.pt imgsz=416`, rồi xuất như trên và ghi `labels.json` đúng thứ tự lớp.
+
+Huấn luyện nhận diện tiền: chụp khoảng 100–200 ảnh mỗi mệnh giá ở nhiều điều kiện sáng, xếp thư mục theo mệnh giá, `yolo classify train data=money model=yolov8n-cls.pt imgsz=224`, rồi xuất ONNX `imgsz=224`.
+
+### Độ chính xác
+
+- YOLO thay COCO-SSD; ảnh giữ tỷ lệ, đệm xám (letterbox), NMS theo lớp.
+- Độ sâu tương đối được quy ra mét nhờ các vật đã biết khoảng cách; vùng gần ở giữa khung hình mà không thuộc vật nào đã nhận ra thì cảnh báo “vật chưa nhận ra”.
+- Nhận diện tiền bằng bộ phân loại khi có `money.onnx` (cần độ tin cậy trên 70%); không có thì dùng cách đoán theo màu cũ.
+- Đọc chữ: lấy 5 khung, chọn khung nét nhất, từ chối khi quá mờ, cắt vùng có chữ trước khi nhận dạng. Nếu Tesseract vẫn yếu với tiếng Việt có dấu thì đổi sang PaddleOCR (chưa tích hợp).
+- Lớp riêng cho cột điện, ổ gà, bậc thang, bậc vỉa hè nằm sẵn trong `config.js`, chỉ cần mô hình có các lớp đó.
+
+### Hiệu suất
+
+- Toàn bộ AI chạy trong Web Worker (`js/worker.js`), dùng WebGPU khi có và tự lùi về WASM.
+- Dùng gia tốc kế để biết đang đi hay đứng: đang đi thì chỉ đọc vật gần; đứng yên và cảnh không đổi thì quét thưa lại để tiết kiệm pin.
+- Khung bị rung hoặc nhòe được bỏ qua, và trợ lý nhắc giữ máy ổn định.
+- Service worker (`sw.js`) lưu giao diện, thư viện và mô hình để chạy ngoại tuyến. Khi sửa mã, đổi `V` trong `sw.js` nếu cần buộc làm mới bộ nhớ.
