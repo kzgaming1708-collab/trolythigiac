@@ -7,7 +7,7 @@ import * as V from './vision.js';
 const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const put = (k, v) => { try { localStorage.setItem(k, v); } catch { /* bỏ qua */ } };
 
-const HELP = 'Bạn cứ nói tự nhiên. Ví dụ: phía trước có gì. Tìm cái ghế. Đọc chữ giúp tôi. Cái này màu gì. Ở đây có sáng không. Bật đèn. Khẩn cấp. Muốn dừng thì nói dừng.';
+const HELP = 'Bạn cứ nói tự nhiên. Ví dụ: phía trước có gì. Tìm cái ghế. Đọc chữ giúp tôi. Cái này màu gì. Ở đây có sáng không. Bật đèn. Khẩn cấp. Gọi “trợ lý ơi” rồi nói lệnh. Muốn dừng thì nói trợ lý ơi dừng.';
 
 // ---- Bắt đầu và dừng ----
 async function toggle(quiet = false) {
@@ -125,22 +125,50 @@ const run = (text) => { setStatus(`Bạn nói: “${text}”`); return act(parse
 
 // ---- Giọng nói ----
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null, listening = false;
+let rec = null, listening = false, wakeOn = false, mode = 'wake', askT = 0; // wake: chờ câu gọi “trợ lý ơi”; ask: nhận ngay một câu lệnh
 
-function listen() {
-  unlock();
-  if (!SR) return speak('Trình duyệt không hỗ trợ ra lệnh bằng giọng nói. Hãy gõ câu hỏi vào ô bên dưới.', 'now');
-  if (listening) { rec.stop(); return; }
-  silence(); // tránh micro thu lại chính giọng đọc
+function askFor(ms = 8000) {
+  mode = 'ask';
+  setListening(true);
+  beep(0, 950, 0.1);
+  clearTimeout(askT);
+  askT = setTimeout(() => { mode = 'wake'; setListening(false); }, ms);
+}
+
+// Nghe liên tục. Chỉ làm theo khi có câu gọi “trợ lý ...”, hoặc ngay sau khi người dùng nhấn giữ.
+function startWake() {
+  if (!SR) return;
+  wakeOn = true;
   if (!rec) {
     rec = new SR();
     rec.lang = 'vi-VN';
-    rec.onstart = () => { listening = true; setListening(true); setStatus('Đang lắng nghe…'); beep(0, 950, 0.1); };
-    rec.onend = () => { listening = false; setListening(false); };
-    rec.onresult = (e) => run(e.results[0][0].transcript.trim());
-    rec.onerror = (e) => { if (e.error !== 'aborted') speak(e.error === 'not-allowed' ? 'Chưa được cấp quyền micro.' : 'Không nghe được. Hãy thử lại.', 'now'); };
+    rec.continuous = true;
+    rec.onstart = () => { listening = true; };
+    rec.onend = () => { listening = false; if (wakeOn) setTimeout(startWake, 400); }; // trình duyệt tự ngắt sau một lúc, nên nghe lại
+    rec.onresult = (e) => {
+      const r = e.results[e.results.length - 1];
+      if (!r.isFinal) return;
+      const text = r[0].transcript.trim(), called = /tr[ợo]\s*l[ýy]/i.test(text);
+      if (mode !== 'ask' && !called) return;
+      const cmd = text.replace(/tr[ợo]\s*l[ýy](\s*ơi)?/gi, '').trim();
+      if (!cmd) return askFor(); // chỉ gọi tên: báo bằng tiếng bíp rồi chờ lệnh
+      mode = 'wake'; setListening(false); clearTimeout(askT);
+      run(cmd);
+    };
+    rec.onerror = (e) => {
+      if (e.error === 'not-allowed' || e.error === 'service-not-allowed') { wakeOn = false; speak('Chưa được cấp quyền micro.', 'now'); }
+    };
   }
-  try { rec.start(); } catch { /* đang lắng nghe */ }
+  if (!listening) try { rec.start(); } catch { /* đang nghe */ }
+}
+
+function listen() { // nhấn giữ màn hình hoặc nút “Hỏi bằng giọng nói”
+  unlock();
+  if (!SR) return speak('Trình duyệt không hỗ trợ ra lệnh bằng giọng nói. Hãy gõ câu hỏi vào ô bên dưới.', 'now');
+  silence(); // tránh micro thu lại chính giọng đọc
+  setStatus('Đang lắng nghe…');
+  askFor();
+  startWake();
 }
 
 // Trình duyệt không có nhận dạng giọng nói (Firefox, một số bản iOS): hiện ô gõ câu hỏi.
@@ -165,6 +193,7 @@ addEventListener('touchend', (e) => {
   if (onControl(e.target) || held) return;
   const t = e.changedTouches[0], now = Date.now();
   if (Math.abs(t.screenX - sx) > 10 || Math.abs(t.screenY - sy) > 10) return;
+  if (!V.isRunning()) { startWake(); return toggle(); } // chưa chạy: chạm ở đâu cũng bắt đầu
   if (now - lastTap < 350) { clearTimeout(tapTimer); lastTap = 0; return toggle(); }
   lastTap = now;
   tapTimer = setTimeout(() => speak(V.lastMessage() || $('status').textContent, 'now'), 360);
@@ -181,3 +210,6 @@ if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => speechS
 
 // Chạy ngoại tuyến: lưu mô hình và thư viện vào máy sau lần tải đầu
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+
+// Tự chạy khi mở trang: bật camera, nghe lệnh. Nếu trình duyệt chặn vì chưa có thao tác nào thì chạm bất cứ đâu để bắt đầu.
+addEventListener('load', () => { toggle(); startWake(); });

@@ -117,7 +117,7 @@ export async function start({ quiet = false } = {}) {
     setLive(true);
     setEngine(S.ai ? `YOLO, chạy trên ${S.backend}` : `COCO-SSD, chạy trên ${tf.getBackend().toUpperCase()}`);
     setStatus('Đã sẵn sàng. Tôi sẽ báo vật cản phía trước.', 'ok');
-    if (!quiet) speak(S.greeted ? 'Sẵn sàng' : 'Sẵn sàng. Tôi sẽ báo vật cản phía trước. Nhấn giữ màn hình để hỏi.', 'now');
+    if (!quiet) speak(S.greeted ? 'Sẵn sàng' : 'Sẵn sàng. Tôi sẽ báo vật cản phía trước. Gọi trợ lý ơi để hỏi, hoặc nhấn giữ màn hình.', 'now');
     S.greeted = true;
     refreshPhase();
     loop();

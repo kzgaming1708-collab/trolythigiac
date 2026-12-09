@@ -2,7 +2,7 @@
 let ctx = null, rate = 1, unlocked = false;
 
 export function unlock() {
-  if (unlocked) return;
+  if (unlocked && ctx?.state === 'running') return;
   try {
     ctx ??= new (window.AudioContext || window.webkitAudioContext)();
     ctx.resume();
