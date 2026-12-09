@@ -1,7 +1,8 @@
-// Thị giác máy tính: phát hiện vật thể, theo dõi IoU, màu, ánh sáng, tiền, OCR.
+// Thị giác máy tính. Một vòng quan sát liên tục (vật thể, theo dõi IoU, cảnh báo), cộng các việc làm theo yêu cầu:
+// mô tả cảnh, tìm đồ vật, xem màu, đo sáng, đọc tiền, đọc chữ.
 import { DICT, HAZARD, TRIP, CONF, HEIGHT, classesFor } from './config.js';
-import { speak, beep, haptic } from './audio.js';
-import { $, setStatus, setEngine, setLive } from './ui.js';
+import { speak, beep, haptic, isSpeaking } from './audio.js';
+import { $, setStatus, setPhase, setEngine, setLive, setReticle } from './ui.js';
 
 const CDN = {
   tf: 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.10.0/dist/tf.min.js',
@@ -22,30 +23,76 @@ const small = document.createElement('canvas'); // kích thước đặt khi kh�
 const sctx = small.getContext('2d', { alpha: false });
 const scratch = document.createElement('canvas');
 const pctx = scratch.getContext('2d', { willReadFrequently: true });
+const ocrCanvas = document.createElement('canvas');
+const octx = ocrCanvas.getContext('2d');
 
 const S = {
-  mode: 'nav', running: false, starting: false, busy: false, last: 0, gap: 120,
-  tracks: [], id: 1, target: '', tc: new Set(), model: null, ocr: null, stream: null, wake: null,
-  torch: false, spoken: '', spokeAt: 0, votes: {}
+  running: false, starting: false, busy: false, last: 0, gap: 120,
+  tracks: [], list: [], id: 1,
+  target: '', tc: new Set(), targetUntil: 0, hintAt: 0,
+  focus: null, reading: false, quietUntil: 0,
+  model: null, ocr: null, stream: null, wake: null, torch: false,
+  spoken: '', spokeAt: 0, votes: {}, greeted: false
 };
 
 export const isRunning = () => S.running;
-export const mode = () => S.mode;
 export const torchOn = () => S.torch;
 export const lastMessage = () => S.spoken;
-export const setTarget = (t) => { S.target = t; S.tc = new Set(classesFor(t)); };
 
-export function setMode(m) {
-  S.mode = m;
-  S.votes = {};
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
+// ---- Trạng thái hiển thị ----
+function refreshPhase() {
+  if (!S.running) return setPhase(S.stream === null && S.greeted ? 'Đã dừng' : 'Chưa bắt đầu', false);
+  if (S.reading) return setPhase('Đang đọc chữ', true);
+  if (S.focus) return setPhase(FOCUS[S.focus.type].label, true);
+  if (S.tc.size) return setPhase(`Đang tìm: ${S.target}`, true);
+  setPhase('Đang quan sát', true);
 }
 
-export async function start() {
+// ---- Tìm đồ vật ----
+/** Trả về false nếu không biết tên vật này (không nằm trong 80 nhóm nhận diện). */
+export function setTarget(t) {
+  const tc = new Set(classesFor(t));
+  if (!tc.size) return false;
+  Object.assign(S, { target: t, tc, targetUntil: Date.now() + 90000, hintAt: Date.now() });
+  refreshPhase();
+  return true;
+}
+export function clearTarget() {
+  S.target = '';
+  S.tc = new Set();
+  refreshPhase();
+}
+
+// ---- Việc tạm thời theo yêu cầu: màu, ánh sáng, tiền (tự trở lại quan sát sau vài giây) ----
+const FOCUS = {
+  color: { ms: 10000, label: 'Đang xem màu', reticle: true, say: 'Hướng vòng tròn vào vật cần xem màu' },
+  light: { ms: 10000, label: 'Đang đo ánh sáng', say: 'Đang đo ánh sáng. Âm báo càng cao thì càng sáng' },
+  money: { ms: 12000, label: 'Đang xem tiền, thử nghiệm', reticle: true, say: 'Đặt tờ tiền vào giữa khung hình' }
+};
+export function focusOn(type) {
+  const f = FOCUS[type];
+  S.focus = { type, until: Date.now() + f.ms };
+  S.votes = {};
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  setReticle(!!f.reticle);
+  setStatus(f.say + '.');
+  speak(f.say, 'now');
+  refreshPhase();
+}
+export function cancelFocus() {
+  if (!S.focus) return;
+  S.focus = null;
+  setReticle(false);
+  refreshPhase();
+}
+
+// ---- Khởi động và dừng ----
+export async function start({ quiet = false } = {}) {
   if (S.running || S.starting) return;
   S.starting = true;
   setStatus('Đang tải mô hình nhận diện…');
-  speak('Đang khởi động', 'now');
+  setPhase('Đang khởi động', false);
+  if (!quiet) speak('Đang khởi động', 'now');
   try {
     await load(CDN.tf);
     await load(CDN.coco);
@@ -59,12 +106,15 @@ export async function start() {
     small.width = 416;
     small.height = Math.round((416 * video.videoHeight) / video.videoWidth);
     S.model ??= await cocoSsd.load({ base: 'mobilenet_v2' });
-    try { S.wake = await navigator.wakeLock?.request('screen'); } catch { /* không bắt buộc */ }
+    await keepAwake();
     S.running = true;
+    S.tracks = [];
     setLive(true);
     setEngine(`Chạy trên ${tf.getBackend().toUpperCase()}`);
-    setStatus('Đã sẵn sàng.', 'ok');
-    speak('Sẵn sàng', 'now');
+    setStatus('Đã sẵn sàng. Tôi sẽ báo vật cản phía trước.', 'ok');
+    if (!quiet) speak(S.greeted ? 'Sẵn sàng' : 'Sẵn sàng. Tôi sẽ báo vật cản phía trước. Nhấn giữ màn hình để hỏi.', 'now');
+    S.greeted = true;
+    refreshPhase();
     loop();
   } catch (e) {
     console.error(e);
@@ -74,11 +124,17 @@ export async function start() {
     setStatus(msg, 'alert');
     speak(msg, 'now');
     S.stream?.getTracks().forEach((t) => t.stop());
+    S.stream = null;
+    refreshPhase();
   } finally { S.starting = false; }
 }
 
 export function stop() {
   S.running = false;
+  S.focus = null;
+  S.reading = false;
+  clearTarget();
+  setReticle(false);
   setLive(false);
   S.stream?.getTracks().forEach((t) => t.stop());
   S.stream = null;
@@ -89,18 +145,26 @@ export function stop() {
   setEngine('Đã dừng');
   setStatus('Đã dừng.');
   speak('Đã dừng', 'now');
+  refreshPhase();
 }
+
+async function keepAwake() {
+  try { S.wake = await navigator.wakeLock?.request('screen'); } catch { /* không bắt buộc */ }
+}
+document.addEventListener('visibilitychange', () => { if (S.running && document.visibilityState === 'visible') keepAwake(); });
 
 export async function toggleTorch() {
   const t = S.stream?.getVideoTracks()[0];
-  if (!t?.getCapabilities?.().torch) return speak('Thiết bị không hỗ trợ đèn pin.', 'now');
+  if (!t?.getCapabilities?.().torch) { speak('Thiết bị không hỗ trợ đèn pin.', 'now'); return false; }
   try {
     S.torch = !S.torch;
     await t.applyConstraints({ advanced: [{ torch: S.torch }] });
     speak(S.torch ? 'Đã bật đèn pin' : 'Đã tắt đèn pin', 'now');
   } catch { S.torch = !S.torch; speak('Không điều khiển được đèn pin.', 'now'); }
+  return S.torch;
 }
 
+// ---- Vòng lặp chính ----
 async function loop() {
   if (!S.running) return;
   const t = performance.now();
@@ -115,15 +179,21 @@ async function loop() {
 }
 
 async function step() {
-  const m = S.mode;
-  if (m === 'nav' || m === 'target') {
-    sctx.drawImage(video, 0, 0, small.width, small.height);
-    const raw = await S.model.detect(small, 12, 0.3);
-    const k = canvas.width / small.width;
-    const list = track(clean(raw.map((p) => ({ class: p.class, score: p.score, bbox: p.bbox.map((v) => v * k) }))));
-    draw(list);
-    if (m === 'nav') navigate(list); else search(list);
-  } else ({ color, light, money })[m]?.();
+  const now = Date.now();
+  if (S.tc.size && now > S.targetUntil) { clearTarget(); speak(`Đã ngừng tìm ${S.target}`, 'queue'); }
+  const f = S.focus;
+  if (f) {
+    if (now > f.until) { cancelFocus(); speak('Tiếp tục quan sát', 'queue'); return; }
+    ({ color, light, money })[f.type]();
+    return;
+  }
+  sctx.drawImage(video, 0, 0, small.width, small.height);
+  const raw = await S.model.detect(small, 12, 0.3);
+  const k = canvas.width / small.width;
+  const list = track(clean(raw.map((p) => ({ class: p.class, score: p.score, bbox: p.bbox.map((v) => v * k) }))));
+  S.list = list;
+  draw(list);
+  watch(list);
 }
 
 // ---- Lọc nhiễu và theo dõi vật thể bằng IoU ----
@@ -174,7 +244,7 @@ function draw(list) {
   for (const o of list) {
     const [x, y, w, h] = o.box, name = DICT[o.cls] || 'Vật thể';
     const trip = TRIP.has(o.cls) && y + h > canvas.height * 0.7;
-    const hit = S.mode === 'target' && S.tc.has(o.cls);
+    const hit = S.tc.has(o.cls);
     const c = hit ? '#5be584' : o.approaching || HAZARD.has(o.cls) ? '#ff5a5f' : trip ? '#ffc247' : '#7fd1ff';
     const tag = `${name} ${Math.round(o.score * 100)}%` + (o.approaching ? ' – đang tới gần' : trip ? ' – chú ý vấp' : '');
     const ty = y > 28 ? y - 28 : y;
@@ -190,6 +260,7 @@ function draw(list) {
 }
 
 const sideOf = (pan, t) => (pan < -t ? 'bên trái' : pan > t ? 'bên phải' : 'phía trước');
+const panOf = (o) => ((o.box[0] + o.box[2] / 2) / canvas.width) * 2 - 1;
 
 // Khoảng cách theo mô hình lỗ kim: d = f·H/h, H là chiều cao điển hình của vật, f ≈ 1,07 × chiều cao khung (góc nhìn dọc ≈ 50°).
 // Khi giữ máy dọc, cạnh dài là chiều cao nên dùng hệ số 0,8. Khung bao bị cắt mép thì không ước lượng.
@@ -199,58 +270,64 @@ function meters(o) {
   return (canvas.height * (canvas.height > canvas.width ? 0.8 : 1.07) * H) / h;
 }
 const say = (m) => (m < 1 ? 'dưới 1 mét' : `khoảng ${Math.round(m * 2) / 2} mét`.replace('.', ','));
+const distance = (o) => {
+  const m = meters(o), r = o.area / (canvas.width * canvas.height);
+  return m == null ? (r > 0.25 ? 'rất gần' : r > 0.08 ? 'ở gần' : 'ở xa') : say(m);
+};
+const labelOf = (o) => (o.score < 0.6 ? `Có thể là ${DICT[o.cls].toLowerCase()}` : DICT[o.cls]);
 
-// ---- Chế độ dẫn đường ----
-function navigate(list) {
+// ---- Quan sát liên tục: cảnh báo an toàn luôn ưu tiên; khi đang tìm đồ vật hoặc đang trả lời thì bớt nói ----
+function watch(list) {
   const now = Date.now(), frame = canvas.width * canvas.height;
-  let alarm = false, near = 0;
+  const searching = S.tc.size > 0, quiet = now < S.quietUntil;
+  let alarm = false, warn = false, near = 0; // alarm: nguy hiểm; warn: nguy hiểm hoặc dễ vấp, được nói cả khi đang trả lời
   const out = [];
   list.sort((a, b) => b.area - a.area);
-  for (const o of list.slice(0, 3)) {
-    const name = DICT[o.cls];
-    if (!name) continue;
-    const [x, y, w, h] = o.box, r = o.area / frame, m = meters(o), pan = ((x + w / 2) / canvas.width) * 2 - 1;
-    const side = sideOf(pan, 0.3);
-    const far = m == null ? (r > 0.25 ? 'rất gần' : r > 0.08 ? 'ở gần' : 'ở xa') : say(m);
-    const label = o.score < 0.6 ? `Có thể là ${name.toLowerCase()}` : name;
+  for (const o of list.slice(0, 4)) {
+    if (!DICT[o.cls]) continue;
+    const [, y, , h] = o.box, r = o.area / frame, m = meters(o), pan = panOf(o);
+    const side = sideOf(pan, 0.3), far = distance(o), label = labelOf(o);
     near = Math.max(near, r);
     if (o.approaching || (HAZARD.has(o.cls) && (m != null ? m < (o.cls === 'person' ? 1.2 : 3) : r > 0.2))) {
-      alarm = true;
+      alarm = warn = true;
       out.unshift(`Cảnh báo, ${label} ${o.approaching ? 'đang tiến lại, ' : ''}${far} ${side}`);
       beep(pan, 1200, 0.2);
     } else if (y + h > canvas.height * 0.75 && TRIP.has(o.cls)) {
+      warn = true;
       out.unshift(`Chú ý vấp, ${label} dưới chân ${side}`);
       beep(pan, 650, 0.15);
-    } else out.push(`${label} ${far} ${side}`);
+    } else if (!searching) out.push(`${label} ${far} ${side}`);
   }
-  if (near > 0.12 && !alarm) beep(0, 400 + Math.min(1000, near * 2000), 0.08);
-  const msg = out.join('. ');
-  setStatus(msg || 'Chưa phát hiện vật thể.', alarm ? 'alert' : '');
-  if (alarm) haptic('danger');
-  if (msg && now - S.spokeAt > 2600 && (msg !== S.spoken || alarm || now - S.spokeAt > 5000)) {
-    speak(msg, alarm ? 'urgent' : 'now');
-    S.spoken = msg;
-    S.spokeAt = now;
-  }
-}
 
-// ---- Chế độ tìm đồ vật ----
-function search(list) {
-  if (!S.target) return setStatus('Nói “tìm” kèm tên đồ vật, ví dụ “tìm cái ghế”.');
-  if (!S.tc.size) {
-    const msg = `Chưa nhận diện được “${S.target}”. Hãy thử gọi tên khác, ví dụ ghế, bàn, chai, điện thoại.`;
-    setStatus(msg, 'alert');
-    if (Date.now() - S.spokeAt > 6000) { speak(msg, 'now'); S.spokeAt = Date.now(); }
-    return;
+  // Đang tìm đồ vật: thêm thông báo khi thấy vật
+  let hit = null;
+  if (searching) {
+    hit = list.find((x) => S.tc.has(x.cls));
+    if (hit) {
+      const m = meters(hit), pan = panOf(hit);
+      out.push(`Thấy ${DICT[hit.cls].toLowerCase()} ${m == null ? '' : say(m) + ' '}${sideOf(pan, 0.25)}`);
+      if (!quiet) beep(pan, 1300, 0.12);
+    }
   }
-  const o = list.find((x) => S.tc.has(x.cls));
-  if (!o) return setStatus(`Đang tìm “${S.target}”…`);
-  const pan = ((o.box[0] + o.box[2] / 2) / canvas.width) * 2 - 1, m = meters(o);
-  const msg = `Thấy ${DICT[o.cls].toLowerCase()} ${m == null ? '' : say(m) + ' '}${sideOf(pan, 0.25)}`;
-  setStatus(msg, 'ok');
-  beep(pan, 1300, 0.12);
-  const now = Date.now();
-  if (now - S.spokeAt > 2500) { speak(msg, 'now'); haptic('target'); S.spoken = msg; S.spokeAt = now; }
+
+  if (quiet && !warn) return;
+  if (!quiet && !warn && !searching && near > 0.12) beep(0, 400 + Math.min(1000, near * 2000), 0.08);
+
+  const msg = out.join('. ');
+  setStatus(msg || (searching ? `Đang tìm “${S.target}”… hãy xoay máy chậm quanh bạn.` : 'Chưa phát hiện vật thể.'), alarm ? 'alert' : hit ? 'ok' : '');
+  if (alarm) haptic('danger'); else if (hit && now - S.spokeAt > 2500) haptic('target');
+
+  if (msg) {
+    const gap = hit && !alarm ? 2500 : 2600;
+    if (now - S.spokeAt > gap && (warn || !isSpeaking()) && (msg !== S.spoken || warn || hit || now - S.spokeAt > 5000)) {
+      speak(msg, alarm ? 'urgent' : 'now');
+      S.spoken = msg;
+      S.spokeAt = now;
+    }
+  } else if (searching && now - S.hintAt > 10000 && !isSpeaking()) {
+    S.hintAt = now;
+    speak(`Chưa thấy ${S.target}. Hãy xoay máy chậm quanh bạn.`, '');
+  }
 }
 
 // ---- Lấy mẫu điểm ảnh ----
@@ -290,19 +367,20 @@ function colorName(r, g, b) {
   h *= 60;
   return h < 15 || h >= 345 ? 'đỏ' : h < 45 ? 'cam' : h < 70 ? 'vàng' : h < 165 ? 'xanh lá' : h < 260 ? 'xanh dương' : h < 310 ? 'tím' : 'hồng';
 }
-function color() {
-  const [r, g, b] = mean(pixels(video.videoWidth / 2 - 50, video.videoHeight / 2 - 50, 100, 100, 50, 50));
-  announce('color', colorName(r, g, b), (n) => `Màu ${n}`);
-}
+const centerColor = () => colorName(...mean(pixels(video.videoWidth / 2 - 50, video.videoHeight / 2 - 50, 100, 100, 50, 50)));
+function color() { announce('color', centerColor(), (n) => `Màu ${n}`); }
 
 // ---- Ánh sáng ----
-function light() {
+function brightness() {
   const d = pixels(0, 0, video.videoWidth, video.videoHeight, 64, 48);
   let s = 0;
   for (let i = 0; i < d.length; i += 4) s += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
-  const v = Math.round(s / (d.length / 4));
+  return Math.round(s / (d.length / 4));
+}
+const levelOf = (v) => (v > 180 ? 'rất sáng' : v > 100 ? 'đủ sáng' : v > 40 ? 'ánh sáng yếu' : 'tối');
+function light() {
+  const v = brightness(), lv = levelOf(v);
   beep(0, 180 + v * 6, 0.08); // cao độ tăng theo độ sáng
-  const lv = v > 180 ? 'rất sáng' : v > 100 ? 'đủ sáng' : v > 40 ? 'ánh sáng yếu' : 'tối';
   announce('light', lv, (x) => `Ánh sáng: ${x}`);
   setStatus(`Độ sáng ${v}/255, ${lv}`);
 }
@@ -320,25 +398,64 @@ function money() {
   announce('money', d, (x) => `Có thể là ${x}. Kết quả thử nghiệm, hãy kiểm tra lại.`);
 }
 
-// ---- Đọc văn bản (Tesseract, tiếng Việt) ----
+// ---- Đọc chữ (Tesseract, tiếng Việt) ----
+// strict: chỉ giữ từ có độ tin cậy cao, dùng khi tự dò chữ trong lúc mô tả để không đọc ký tự rác.
+async function recognize(strict) {
+  await load(CDN.ocr);
+  S.ocr ??= await Tesseract.createWorker('vie');
+  ocrCanvas.width = video.videoWidth;
+  ocrCanvas.height = video.videoHeight;
+  octx.filter = 'grayscale(1) contrast(1.35)'; // tăng tương phản giúp nhận dạng tốt hơn (trình duyệt nào không hỗ trợ thì bỏ qua)
+  octx.drawImage(video, 0, 0);
+  octx.filter = 'none';
+  const { data } = await S.ocr.recognize(ocrCanvas);
+  const min = strict ? 65 : 45;
+  const text = (data.words?.length
+    ? data.words.filter((w) => w.confidence >= min && /[\p{L}\p{N}]/u.test(w.text)).map((w) => w.text).join(' ')
+    : data.confidence >= min ? data.text : '').replace(/\s+/g, ' ').trim();
+  const ok = strict ? text.length >= 8 && text.split(' ').length >= 2 : text.length > 2;
+  return { text, ok };
+}
+
 export async function readText() {
-  await start();
-  if (!S.running) return;
-  speak('Đang đọc văn bản', 'now');
-  setStatus('Đang nhận dạng văn bản…');
+  if (!S.running || S.reading) return;
+  S.reading = true;
+  S.quietUntil = Date.now() + 60000;
+  refreshPhase();
+  speak('Đang đọc chữ', 'now');
+  setStatus('Đang nhận dạng chữ…');
   try {
-    await load(CDN.ocr);
-    S.ocr ??= await Tesseract.createWorker('vie');
-    scratch.width = video.videoWidth;
-    scratch.height = video.videoHeight;
-    pctx.drawImage(video, 0, 0);
-    const { data: { text } } = await S.ocr.recognize(scratch);
-    const t = text.replace(/\s+/g, ' ').trim();
-    if (t.length > 2) { setStatus(t, 'ok'); speak(`Nội dung: ${t}`, 'now'); S.spoken = t; }
-    else { setStatus('Không thấy chữ rõ ràng. Hãy đưa văn bản lại gần và giữ máy ổn định.'); speak('Không tìm thấy chữ.', 'now'); }
+    const { text, ok } = await recognize(false);
+    if (ok) { setStatus(text, 'ok'); speak(`Nội dung: ${text}`, 'now'); S.spoken = text; }
+    else { setStatus('Không thấy chữ rõ ràng. Hãy đưa văn bản lại gần và giữ máy ổn định.'); speak('Không thấy chữ rõ ràng. Hãy đưa văn bản lại gần và giữ máy ổn định.', 'now'); }
   } catch (e) {
     console.error(e);
-    setStatus('Không đọc được văn bản. Kiểm tra kết nối mạng và thử lại.', 'alert');
-    speak('Không đọc được văn bản.', 'now');
-  }
+    setStatus('Không đọc được chữ. Kiểm tra kết nối mạng và thử lại.', 'alert');
+    speak('Không đọc được chữ.', 'now');
+  } finally { S.reading = false; S.quietUntil = Date.now() + 10000; refreshPhase(); }
+}
+
+// ---- Mô tả cảnh: vật thể, ánh sáng, màu ở giữa, rồi tự dò chữ ----
+export async function describe() {
+  if (!S.running || S.reading) return;
+  const items = [...S.list].filter((o) => DICT[o.cls]).sort((a, b) => b.area - a.area).slice(0, 5)
+    .map((o) => `${labelOf(o).toLowerCase()} ${distance(o)} ${sideOf(panOf(o), 0.3)}`);
+  let text = items.length ? `Phía trước có ${items.join(', ')}.` : 'Tôi chưa thấy vật thể quen thuộc nào.';
+  text += ` ${levelOf(brightness()).replace(/^./, (c) => c.toUpperCase())}. Màu ở giữa khung hình là ${centerColor()}.`;
+  S.quietUntil = Date.now() + 60000;
+  S.spoken = text;
+  setStatus(text, 'ok');
+  speak(text, 'now');
+
+  S.reading = true;
+  refreshPhase();
+  try {
+    const { text: t, ok } = await recognize(true);
+    if (ok) {
+      const more = `Có chữ: ${t}`;
+      S.spoken = `${text} ${more}`;
+      setStatus(`${text}\n${more}`, 'ok');
+      speak(more, 'queue');
+    }
+  } catch (e) { console.error(e); } finally { S.reading = false; S.quietUntil = Date.now() + 10000; refreshPhase(); }
 }

@@ -1,5 +1,4 @@
-// Cấu hình dùng chung: từ điển nhãn COCO-SSD sang tiếng Việt, nhóm vật thể nguy hiểm, danh sách chế độ.
-export const MODES = ['nav', 'ocr', 'money', 'target', 'color', 'light'];
+// Cấu hình dùng chung: từ điển nhãn COCO-SSD sang tiếng Việt, nhóm vật thể nguy hiểm, ngưỡng tin cậy.
 
 export const HAZARD = new Set(['car', 'truck', 'bus', 'motorcycle', 'train', 'person', 'bicycle', 'dog']);
 export const TRIP = new Set(['chair', 'couch', 'potted plant', 'suitcase', 'backpack', 'bottle', 'bowl', 'cat', 'dog']);
@@ -48,12 +47,3 @@ export function classesFor(q) {
   for (const [a, cs] of Object.entries(ALIAS)) if (norm(a) === n) cs.forEach((c) => out.add(c));
   return [...out];
 }
-
-export const HINTS = {
-  nav: 'Báo vật thể phía trước, hướng và khoảng cách ước lượng. Cảnh báo khi vật đang lại gần.',
-  ocr: 'Hướng camera vào văn bản, giữ máy ổn định rồi nhấn “Đọc văn bản”.',
-  money: 'Đặt tờ tiền vào giữa khung hình. Kết quả mang tính thử nghiệm.',
-  target: 'Nhấn giữ màn hình hoặc nút giọng nói, rồi nói “tìm” kèm tên đồ vật.',
-  color: 'Hướng vòng tròn ở giữa khung hình vào vật cần xem màu.',
-  light: 'Âm báo càng cao thì nơi đó càng sáng.'
-};

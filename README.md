@@ -2,27 +2,36 @@
 
 Ứng dụng web chạy hoàn toàn trên trình duyệt (không có máy chủ, ảnh camera không rời khỏi thiết bị), hỗ trợ người khiếm thị nhận biết môi trường bằng giọng nói, âm báo định hướng và rung.
 
-## Chức năng
+## Cách hoạt động
 
-| Chế độ | Mô tả | Phương pháp |
+Không có chế độ để chọn. Sau khi bắt đầu, trợ lý luôn quan sát và tự cảnh báo vật cản. Người dùng chỉ cần nói tự nhiên, trợ lý tự hiểu ý định (js/intent.js).
+
+| Nói | Trợ lý làm gì | Phương pháp |
 |---|---|---|
-| Dẫn đường | Báo vật thể, vị trí trái/phải, mức gần/xa, cảnh báo vật đang tới gần và vật có thể gây vấp | COCO-SSD (MobileNetV2), theo dõi IoU |
-| Văn bản | Chụp một khung hình và đọc thành tiếng | Tesseract.js, ngôn ngữ `vie` |
-| Tiền mặt | Gợi ý mệnh giá tiền polymer (thử nghiệm) | Màu chủ đạo vùng trung tâm |
-| Tìm đồ vật | Dẫn hướng tới vật được gọi tên bằng giọng nói | COCO-SSD, âm báo theo hướng |
-| Màu sắc | Gọi tên màu tại tâm khung hình | Không gian màu HSL |
-| Ánh sáng | Cao độ âm báo tăng theo độ sáng | Độ chói trung bình (Rec. 601) |
+| (luôn chạy) | Báo vật thể, trái/phải, gần/xa, vật đang tới gần, vật dễ gây vấp | COCO-SSD (MobileNetV2), theo dõi IoU |
+| “Phía trước có gì?” | Mô tả vật thể, độ sáng, màu ở giữa, rồi tự dò và đọc chữ nếu có | Tổng hợp các bộ trên + Tesseract.js |
+| “Tìm cái ghế”, “Điện thoại ở đâu?” | Dẫn hướng bằng âm báo trái/phải tới vật được gọi tên | COCO-SSD |
+| “Đọc chữ giúp tôi” | Chụp một khung hình và đọc thành tiếng | Tesseract.js, ngôn ngữ `vie` |
+| “Cái này màu gì?” | Gọi tên màu tại vòng tròn giữa khung hình (10 giây) | Không gian màu HSL |
+| “Ở đây có sáng không?” | Báo mức sáng, cao độ âm báo tăng theo độ sáng (10 giây) | Độ chói trung bình (Rec. 601) |
+| “Tờ tiền này bao nhiêu?” | Gợi ý mệnh giá tiền polymer (thử nghiệm, 12 giây) | Màu chủ đạo vùng trung tâm |
+| “Bật đèn”, “nhắc lại”, “nói nhanh hơn”, “khẩn cấp”, “dừng”, “thôi” | Điều khiển thiết bị | |
+
+Ba nút chính: **Bắt đầu/Dừng**, **Xem giúp tôi** (mô tả cảnh một lần), **Hỏi bằng giọng nói**. Cử chỉ: chạm một lần nhắc lại, chạm hai lần bắt đầu/dừng, nhấn giữ để hỏi. Tốc độ đọc, cỡ chữ, tương phản cao, tiết kiệm pin, đèn pin nằm trong hộp thoại Cài đặt. Trình duyệt không có nhận dạng giọng nói sẽ hiện ô gõ câu hỏi.
+
+Nguyên tắc ưu tiên: cảnh báo nguy hiểm luôn được nói ngay, kể cả khi trợ lý đang trả lời; thông tin thường thì không ngắt lời nhau.
 
 ## Cấu trúc thư mục
 
 ```
 index.html          Giao diện
-css/style.css       Kiểu hiển thị (sáng/tối theo hệ thống)
-js/config.js        Từ điển nhãn, nhóm vật thể nguy hiểm, danh sách chế độ
+css/style.css       Kiểu hiển thị (sáng/tối theo hệ thống, tương phản cao)
+js/config.js        Từ điển nhãn, nhóm vật thể nguy hiểm, ngưỡng tin cậy
+js/intent.js        Hiểu câu nói tự nhiên thành ý định
 js/audio.js         Giọng đọc, âm báo stereo, rung
 js/ui.js            Cập nhật giao diện
-js/vision.js        Nhận diện, theo dõi, màu, ánh sáng, tiền, OCR
-js/main.js          Điều phối, giọng nói, cử chỉ, SOS
+js/vision.js        Nhận diện, theo dõi, mô tả cảnh, màu, ánh sáng, tiền, OCR
+js/main.js          Điều phối, giọng nói, cử chỉ, cài đặt, SOS
 ```
 
 ## Đưa lên GitHub thủ công
@@ -41,6 +50,7 @@ js/main.js          Điều phối, giọng nói, cử chỉ, SOS
 - Độ tin cậy dưới 60% được đọc là “Có thể là …”.
 - Khoảng cách tính theo mô hình lỗ kim d = f·H/h với chiều cao điển hình H của từng loại vật.
 - Tìm đồ vật không phân biệt dấu và hiểu từ gọi thông dụng (ví dụ “ly”, “điện thoại”).
+- Chữ được tăng tương phản trước khi nhận dạng; khi tự dò chữ lúc mô tả cảnh chỉ giữ từ có độ tin cậy từ 65% để không đọc ký tự rác.
 
 ## Hạn chế đã biết
 

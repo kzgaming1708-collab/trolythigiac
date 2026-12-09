@@ -1,40 +1,70 @@
-// Điểm vào: nối giao diện, giọng nói, cử chỉ và các module xử lý.
-import { MODES } from './config.js';
-import { $, setStatus, markMode } from './ui.js';
-import { speak, unlock, setRate, beep, haptic } from './audio.js';
+// Điểm vào: nối giao diện, giọng nói, cử chỉ và các module xử lý. Một trợ lý duy nhất, không có chế độ để chọn.
+import { $, setStatus, setListening } from './ui.js';
+import { speak, unlock, setRate, beep, haptic, silence } from './audio.js';
+import { parseIntent } from './intent.js';
 import * as V from './vision.js';
 
-const NAMES = {
-  nav: 'Chế độ dẫn đường', ocr: 'Chế độ đọc văn bản', money: 'Chế độ nhận diện tiền, thử nghiệm',
-  target: 'Chế độ tìm đồ vật', color: 'Chế độ nhận diện màu', light: 'Chế độ đo ánh sáng'
-};
+const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
+const put = (k, v) => { try { localStorage.setItem(k, v); } catch { /* bỏ qua */ } };
 
-function setMode(m, quiet = false) {
-  unlock();
-  V.setMode(m);
-  markMode(m);
-  if (!quiet) speak(NAMES[m], 'now');
-}
+const HELP = 'Bạn cứ nói tự nhiên. Ví dụ: phía trước có gì. Tìm cái ghế. Đọc chữ giúp tôi. Cái này màu gì. Ở đây có sáng không. Bật đèn. Khẩn cấp. Muốn dừng thì nói dừng.';
 
-async function toggle() {
+// ---- Bắt đầu và dừng ----
+async function toggle(quiet = false) {
   unlock();
-  if (V.isRunning()) V.stop(); else await V.start();
+  if (V.isRunning()) V.stop(); else await V.start({ quiet });
   const on = V.isRunning();
-  $('toggle').textContent = on ? 'Dừng' : 'Bắt đầu';
+  $('toggle-text').textContent = on ? 'Dừng' : 'Bắt đầu';
   $('toggle').dataset.on = on;
+  if (!on) syncTorch();
+}
+async function ensure() {
+  if (!V.isRunning()) await toggle(true);
+  return V.isRunning();
 }
 
-// ---- Tốc độ đọc ----
+// ---- Cài đặt ----
+const sw = (id, on) => $(id).setAttribute('aria-checked', String(on));
+const isOn = (id) => $(id).getAttribute('aria-checked') === 'true';
+const syncTorch = () => sw('torch', V.torchOn());
+
 const rateEl = $('rate'), RATES = ['1', '1.3', '1.6'];
 function applyRate(v, say = false) {
   rateEl.value = v;
   setRate(+v);
-  try { localStorage.setItem('rate', v); } catch { /* bỏ qua */ }
+  put('rate', v);
   if (say) speak(`Tốc độ đọc ${rateEl.selectedOptions[0].text.toLowerCase()}`, 'now');
 }
-try { applyRate(RATES.includes(localStorage.getItem('rate')) ? localStorage.getItem('rate') : '1'); } catch { /* bỏ qua */ }
-rateEl.onchange = () => applyRate(rateEl.value, true);
 const cycleRate = () => applyRate(RATES[(RATES.indexOf(rateEl.value) + 1) % RATES.length], true);
+
+function applyContrast(on, say = false) {
+  document.documentElement.dataset.contrast = on ? 'high' : '';
+  sw('contrast', on);
+  put('contrast', on ? '1' : '0');
+  if (say) speak(on ? 'Đã bật tương phản cao' : 'Đã tắt tương phản cao', 'now');
+}
+function applySaver(on, say = false) {
+  $('viewport').classList.toggle('saver', on);
+  sw('saver', on);
+  if (say) speak(on ? 'Đã tắt hiển thị để tiết kiệm pin' : 'Đã bật lại hiển thị', 'now');
+}
+function applySize(v) {
+  document.documentElement.style.setProperty('--fs', `${v}%`);
+  $('size').value = v;
+  put('size', v);
+}
+
+applyRate(RATES.includes(get('rate')) ? get('rate') : '1');
+applyContrast(get('contrast') === '1');
+applySize(['100', '125', '150'].includes(get('size')) ? get('size') : '100');
+rateEl.onchange = () => applyRate(rateEl.value, true);
+$('size').onchange = () => applySize($('size').value);
+$('contrast').onclick = () => applyContrast(!isOn('contrast'), true);
+$('saver').onclick = () => applySaver(!isOn('saver'), true);
+$('torch').onclick = async () => { if (await ensure()) { await V.toggleTorch(); syncTorch(); } };
+$('open-settings').onclick = () => $('settings').showModal();
+$('close-settings').onclick = () => $('settings').close();
+$('settings').addEventListener('click', (e) => { if (e.target === e.currentTarget) e.currentTarget.close(); });
 
 // ---- Khẩn cấp ----
 function sos() {
@@ -55,49 +85,73 @@ function sos() {
   }, { enableHighAccuracy: true, timeout: 10000 });
 }
 
+// ---- Thực hiện ý định ----
+async function act(i) {
+  switch (i.type) {
+    case 'sos': return sos();
+    case 'repeat': return speak(V.lastMessage() || $('status').textContent, 'now');
+    case 'speed': return cycleRate();
+    case 'contrast': return applyContrast(!isOn('contrast'), true);
+    case 'help': setStatus(HELP); return speak(HELP, 'now');
+    case 'start': return V.isRunning() ? speak('Đang chạy rồi', 'now') : toggle();
+    case 'stop': return V.isRunning() ? toggle() : undefined;
+    case 'cancel':
+      V.cancelFocus(); V.clearTarget();
+      return speak('Đã hủy. Tiếp tục quan sát.', 'now');
+    case 'unknown':
+      setStatus('Tôi chưa hiểu. Hãy thử: “phía trước có gì”, “tìm cái ghế”, “đọc chữ”, “màu gì”.');
+      return speak('Tôi chưa hiểu. Bạn có thể hỏi: phía trước có gì, tìm cái ghế, đọc chữ, hoặc cái này màu gì.', 'now');
+  }
+
+  // Các việc dưới đây cần camera: tự bật nếu chưa chạy.
+  if (!(await ensure())) return;
+  switch (i.type) {
+    case 'torch_on': if (!V.torchOn()) await V.toggleTorch(); return syncTorch();
+    case 'torch_off': if (V.torchOn()) await V.toggleTorch(); return syncTorch();
+    case 'find': {
+      if (!i.target) return speak('Bạn muốn tìm gì?', 'now');
+      V.cancelFocus();
+      if (V.setTarget(i.target)) { setStatus(`Đang tìm “${i.target}”…`); return speak(`Đang tìm ${i.target}. Hãy xoay máy chậm quanh bạn.`, 'now'); }
+      const msg = `Tôi chưa nhận diện được “${i.target}”. Hãy thử gọi tên khác, ví dụ ghế, bàn, chai, điện thoại.`;
+      setStatus(msg, 'alert');
+      return speak(msg, 'now');
+    }
+    case 'read': V.cancelFocus(); return V.readText();
+    case 'color': case 'light': case 'money': return V.focusOn(i.type);
+    case 'describe': V.cancelFocus(); return V.describe();
+  }
+}
+const run = (text) => { setStatus(`Bạn nói: “${text}”`); return act(parseIntent(text)); };
+
 // ---- Giọng nói ----
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-let rec = null;
-const has = (c, ...k) => k.some((x) => c.includes(x));
-
-function run(c) {
-  setStatus(`Lệnh: “${c}”`);
-  if (c.includes('tìm')) {
-    const t = c.replace(/tìm|cái|con/g, '').trim();
-    V.setTarget(t);
-    setMode('target', true);
-    speak(`Đang tìm ${t}`, 'now');
-  } else if (has(c, 'đọc chữ', 'văn bản')) { setMode('ocr'); V.readText(); }
-  else if (has(c, 'đọc tiền', 'mệnh giá')) setMode('money');
-  else if (has(c, 'màu')) setMode('color');
-  else if (has(c, 'ánh sáng', 'đo sáng')) setMode('light');
-  else if (has(c, 'bật đèn')) { if (!V.torchOn()) V.toggleTorch(); }
-  else if (has(c, 'tắt đèn')) { if (V.torchOn()) V.toggleTorch(); }
-  else if (has(c, 'dẫn đường', 'đi đường')) setMode('nav');
-  else if (has(c, 'khẩn cấp', 'cứu', 'vị trí')) sos();
-  else if (has(c, 'nhanh', 'chậm', 'tốc độ')) cycleRate();
-  else if (has(c, 'tương phản')) $('contrast').click();
-  else if (has(c, 'bắt đầu')) { if (!V.isRunning()) toggle(); }
-  else if (has(c, 'dừng')) { if (V.isRunning()) toggle(); }
-  else speak('Chưa hiểu lệnh. Hãy nói lại.', 'now');
-}
+let rec = null, listening = false;
 
 function listen() {
   unlock();
-  if (!SR) return speak('Trình duyệt không hỗ trợ ra lệnh bằng giọng nói.', 'now');
+  if (!SR) return speak('Trình duyệt không hỗ trợ ra lệnh bằng giọng nói. Hãy gõ câu hỏi vào ô bên dưới.', 'now');
+  if (listening) { rec.stop(); return; }
+  silence(); // tránh micro thu lại chính giọng đọc
   if (!rec) {
     rec = new SR();
     rec.lang = 'vi-VN';
-    rec.onstart = () => { setStatus('Đang lắng nghe…'); beep(0, 950, 0.1); };
-    rec.onresult = (e) => run(e.results[0][0].transcript.toLowerCase().trim());
-    rec.onerror = () => speak('Không nghe được lệnh. Hãy thử lại.', 'now');
+    rec.onstart = () => { listening = true; setListening(true); setStatus('Đang lắng nghe…'); beep(0, 950, 0.1); };
+    rec.onend = () => { listening = false; setListening(false); };
+    rec.onresult = (e) => run(e.results[0][0].transcript.trim());
+    rec.onerror = (e) => { if (e.error !== 'aborted') speak(e.error === 'not-allowed' ? 'Chưa được cấp quyền micro.' : 'Không nghe được. Hãy thử lại.', 'now'); };
   }
   try { rec.start(); } catch { /* đang lắng nghe */ }
 }
 
-// ---- Cử chỉ (bỏ qua khi chạm vào nút, ô chọn, liên kết) ----
+// Trình duyệt không có nhận dạng giọng nói (Firefox, một số bản iOS): hiện ô gõ câu hỏi.
+if (!SR) {
+  $('typed').hidden = false;
+  $('typed').onsubmit = (e) => { e.preventDefault(); const t = $('typed-input').value.trim(); if (t) { $('typed-input').value = ''; unlock(); run(t); } };
+}
+
+// ---- Cử chỉ: chạm 1 lần nhắc lại, chạm 2 lần bắt đầu/dừng, nhấn giữ để hỏi (bỏ qua khi chạm vào nút, ô nhập, hộp thoại) ----
 let sx = 0, sy = 0, lastTap = 0, hold = null, tapTimer = null, held = false;
-const onControl = (t) => t.closest('button,select,summary,a,label');
+const onControl = (t) => t.closest('button,select,input,summary,a,label,dialog');
 
 addEventListener('touchstart', (e) => {
   if (onControl(e.target)) return;
@@ -109,48 +163,18 @@ addEventListener('touchmove', () => clearTimeout(hold), { passive: true });
 addEventListener('touchend', (e) => {
   clearTimeout(hold);
   if (onControl(e.target) || held) return;
-  const t = e.changedTouches[0], dx = t.screenX - sx, dy = t.screenY - sy, now = Date.now();
-  if (Math.abs(dx) > 80 && Math.abs(dy) < 60) {
-    const i = (MODES.indexOf(V.mode()) + (dx < 0 ? 1 : -1) + MODES.length) % MODES.length;
-    return setMode(MODES[i]);
-  }
-  if (Math.abs(dx) > 10 || Math.abs(dy) > 10) return;
+  const t = e.changedTouches[0], now = Date.now();
+  if (Math.abs(t.screenX - sx) > 10 || Math.abs(t.screenY - sy) > 10) return;
   if (now - lastTap < 350) { clearTimeout(tapTimer); lastTap = 0; return toggle(); }
   lastTap = now;
   tapTimer = setTimeout(() => speak(V.lastMessage() || $('status').textContent, 'now'), 360);
 }, { passive: true });
 
-// ---- Nút ----
-document.querySelectorAll('[data-mode]').forEach((b) => { b.onclick = () => setMode(b.dataset.mode); });
-$('toggle').onclick = toggle;
-$('voice').onclick = listen;
-$('ocr').onclick = () => { unlock(); V.readText(); };
-$('torch').onclick = V.toggleTorch;
+// ---- Nút chính ----
+$('toggle').onclick = () => toggle();
+$('ask').onclick = listen;
+$('look').onclick = () => { unlock(); act({ type: 'describe' }); };
 $('sos').onclick = sos;
-$('stealth').onclick = (e) => {
-  const on = $('viewport').classList.toggle('dim');
-  e.currentTarget.setAttribute('aria-pressed', on);
-  speak(on ? 'Đã tắt hiển thị để tiết kiệm pin' : 'Đã bật lại hiển thị', 'now');
-};
 document.addEventListener('click', unlock, { once: true });
 document.addEventListener('touchstart', unlock, { once: true, passive: true });
 if ('speechSynthesis' in window) speechSynthesis.onvoiceschanged = () => speechSynthesis.getVoices();
-// ---- Hiển thị: tương phản cao và cỡ chữ ----
-const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
-const put = (k, v) => { try { localStorage.setItem(k, v); } catch { /* bỏ qua */ } };
-function applyContrast(on, say = false) {
-  document.documentElement.dataset.contrast = on ? 'high' : '';
-  $('contrast').setAttribute('aria-pressed', on);
-  put('contrast', on ? '1' : '0');
-  if (say) speak(on ? 'Đã bật tương phản cao' : 'Đã tắt tương phản cao', 'now');
-}
-function applySize(v) {
-  document.documentElement.style.setProperty('--fs', `${v}%`);
-  $('size').value = v;
-  put('size', v);
-}
-$('contrast').onclick = () => applyContrast($('contrast').getAttribute('aria-pressed') !== 'true', true);
-$('size').onchange = () => applySize($('size').value);
-applyContrast(get('contrast') === '1');
-applySize(['100', '125', '150'].includes(get('size')) ? get('size') : '100');
-markMode('nav');

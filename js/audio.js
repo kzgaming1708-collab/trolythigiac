@@ -18,12 +18,12 @@ export function unlock() {
 
 export const setRate = (r) => { rate = r; };
 
-/** mode: '' (không ngắt câu đang đọc) | 'now' (ngắt, đọc ngay) | 'urgent' (ngắt, nhanh và cao hơn) */
+/** mode: '' (bỏ qua nếu đang đọc) | 'queue' (xếp hàng sau câu đang đọc) | 'now' (ngắt, đọc ngay) | 'urgent' (ngắt, nhanh và cao hơn) */
 export function speak(text, mode = '') {
   if (!('speechSynthesis' in window) || !text) return;
   const s = speechSynthesis;
   s.resume();
-  if (mode) s.cancel(); else if (s.speaking) return;
+  if (mode === 'now' || mode === 'urgent') s.cancel(); else if (!mode && s.speaking) return;
   const u = new SpeechSynthesisUtterance(text);
   u.lang = 'vi-VN';
   u.rate = mode === 'urgent' ? Math.min(2, rate + 0.2) : rate;
@@ -32,6 +32,9 @@ export function speak(text, mode = '') {
   if (v) u.voice = v;
   s.speak(u);
 }
+
+export const isSpeaking = () => 'speechSynthesis' in window && speechSynthesis.speaking;
+export const silence = () => { if ('speechSynthesis' in window) speechSynthesis.cancel(); };
 
 // Một số trình duyệt tự tạm dừng bộ đọc sau vài giây.
 setInterval(() => { if ('speechSynthesis' in window && speechSynthesis.paused) speechSynthesis.resume(); }, 2000);
