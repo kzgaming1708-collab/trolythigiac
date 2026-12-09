@@ -4,6 +4,7 @@ import { DICT, HAZARD, TRIP, CONF, HEIGHT, classesFor } from './config.js';
 import { speak, beep, haptic, isSpeaking } from './audio.js';
 import { $, setStatus, setPhase, setEngine, setLive, setReticle } from './ui.js';
 import * as AI from './ai.js';
+import { planPath } from './path.js';
 
 const CDN = {
   tf: 'https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.10.0/dist/tf.min.js',
@@ -70,11 +71,13 @@ export function clearTarget() {
 const FOCUS = {
   color: { ms: 10000, label: 'Đang xem màu', reticle: true, say: 'Hướng vòng tròn vào vật cần xem màu' },
   light: { ms: 10000, label: 'Đang đo ánh sáng', say: 'Đang đo ánh sáng. Âm báo càng cao thì càng sáng' },
-  money: { ms: 12000, label: 'Đang xem tiền, thử nghiệm', reticle: true, say: 'Đặt tờ tiền vào giữa khung hình' }
+  money: { ms: 12000, label: 'Đang xem tiền, thử nghiệm', reticle: true, say: 'Đặt tờ tiền vào giữa khung hình' },
+  path: { ms: 30000, label: 'Đang dẫn đường', say: 'Đang dẫn đường. Nói thôi để dừng' }
 };
 export function focusOn(type) {
   const f = FOCUS[type];
   S.focus = { type, until: Date.now() + f.ms };
+  if (type === 'path') S.quietUntil = Date.now() + f.ms; // chỉ cảnh báo nguy hiểm được nói chen
   S.votes = {};
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   setReticle(!!f.reticle);
@@ -84,6 +87,7 @@ export function focusOn(type) {
 }
 export function cancelFocus() {
   if (!S.focus) return;
+  if (S.focus.type === 'path') { S.quietUntil = 0; S.path = null; S.pathKey = ''; }
   S.focus = null;
   setReticle(false);
   refreshPhase();
@@ -98,8 +102,8 @@ export async function start({ quiet = false } = {}) {
   setPhase('Đang khởi động', false);
   if (!quiet) speak('Đang khởi động', 'now');
   try {
-    if (!S.ai) {
-      try { S.backend = (await AI.initAI()).backend; S.ai = true; } catch (e) { console.warn('Không có YOLO, dùng COCO-SSD', e); }
+    if (!S.inited) { // worker AI vẫn chạy khi thiếu yolo.onnx: khi đó chỉ dùng độ sâu, còn nhận diện lùi về COCO-SSD
+      try { const r = await AI.initAI(); S.backend = r.backend; S.ai = r.yolo; S.depthOk = true; S.inited = true; } catch (e) { console.warn('Không khởi động được worker AI, dùng COCO-SSD', e); }
     }
     if (!S.ai) { await load(CDN.tf); await load(CDN.coco); }
     S.stream = await navigator.mediaDevices.getUserMedia({
@@ -178,6 +182,9 @@ async function loop() {
     S.busy = true;
     try {
       await step();
+      const en = performance.now();
+      if (S.prevEnd) S.fps = (S.fps ?? 0) * 0.8 + 200 / (en - S.prevEnd);
+      S.prevEnd = en; S.ms = en - t;
       S.gap = Math.max(90, Math.min(450, (performance.now() - t) * 1.3)); // tự điều chỉnh tần suất theo tải
     } catch (e) { console.error(e); } finally { S.busy = false; S.last = performance.now(); }
   }
@@ -190,7 +197,7 @@ async function step() {
   const f = S.focus;
   if (f) {
     if (now > f.until) { cancelFocus(); speak('Tiếp tục quan sát', 'queue'); return; }
-    await ({ color, light, money })[f.type]();
+    await ({ color, light, money, path: guide })[f.type]();
     return;
   }
   const diff = frameDiff();
@@ -201,21 +208,85 @@ async function step() {
   // Đứng yên và cảnh gần như không đổi: quét thưa lại để tiết kiệm pin
   if (!S.walking && diff < 2.5 && now - S.lastAI < 1500 && !S.list.some((o) => HAZARD.has(o.cls))) return;
   S.lastAI = now;
+  const list = await sense();
+  watch(list);
+  if (S.depthOk && !S.depthBusy && ++S.n % (S.ms > 250 ? 8 : 4) === 0) { // độ sâu nặng hơn nên chạy thưa, không chặn vòng chính
+    S.depthBusy = true;
+    AI.depth(video).then((g) => { if (g) { g = smooth(g); depthCheck(g, list); } }).catch(() => {}).finally(() => { S.depthBusy = false; });
+  }
+}
+
+// Nhận diện, theo dõi và vẽ khung. Dùng chung cho vòng quan sát và chế độ dẫn đường.
+async function sense() {
   let raw;
   if (S.ai) raw = await AI.detect(video, 0.3);
   else {
     sctx.drawImage(video, 0, 0, small.width, small.height);
     const k = canvas.width / small.width;
-    raw = (await S.model.detect(small, 12, 0.3)).map((p) => ({ class: p.class, score: p.score, bbox: p.bbox.map((x) => x * k) }));
+    raw = (await S.model.detect(small, 25, 0.3)).map((p) => ({ class: p.class, score: p.score, bbox: p.bbox.map((x) => x * k) }));
   }
   const list = track(clean(raw));
   S.list = list;
   draw(list);
-  watch(list);
-  if (S.ai && !S.depthBusy && ++S.n % 4 === 0) { // độ sâu nặng hơn nên chạy thưa, không chặn vòng chính
-    S.depthBusy = true;
-    AI.depth(video).then((g) => g && depthCheck(g, list)).catch(() => {}).finally(() => { S.depthBusy = false; });
+  return list;
+}
+
+// Trung bình trượt theo thời gian: bớt nhấp nháy độ sâu nên đường dẫn và bản đồ nhiệt ổn định hơn.
+function smooth(g) {
+  const p = S.dgrid, fresh = p && Date.now() - (S.dgridAt || 0) < 3000, o = fresh ? g.map((v, i) => p[i] * 0.5 + v * 0.5) : g;
+  S.dgrid = o; S.dgridAt = Date.now();
+  return o;
+}
+
+// Quét kỹ khi người dùng hỏi: nhận diện thêm trên 4 mảnh chồng lấn phóng to, gom với cả khung để bắt vật nhỏ, xa hoặc bị che.
+const tile = document.createElement('canvas');
+async function deepScan() {
+  const W = video.videoWidth, H = video.videoHeight, w = W * 0.6, h = H * 0.6, thr = 0.3, k = canvas.width / W, all = [];
+  for (const [x, y, rw, rh] of [[0, 0, W, H], [0, 0, w, h], [W - w, 0, w, h], [0, H - h, w, h], [W - w, H - h, w, h]]) {
+    if (S.ai) all.push(...await AI.detectCrop(video, [x, y, rw, rh], thr));
+    else {
+      tile.width = 416; tile.height = Math.round(416 * rh / rw);
+      tile.getContext('2d').drawImage(video, x, y, rw, rh, 0, 0, tile.width, tile.height);
+      const f = rw / tile.width;
+      all.push(...(await S.model.detect(tile, 25, thr)).map((p) => ({ class: p.class, score: p.score, bbox: [p.bbox[0] * f + x, p.bbox[1] * f + y, p.bbox[2] * f, p.bbox[3] * f] })));
+    }
   }
+  const cover = (p, q) => { // phần giao so với vật nhỏ hơn: bắt vật bị cắt đôi ở mép mảnh
+    const iw = Math.min(p[0] + p[2], q[0] + q[2]) - Math.max(p[0], q[0]), ih = Math.min(p[1] + p[3], q[1] + q[3]) - Math.max(p[1], q[1]);
+    return iw > 0 && ih > 0 ? (iw * ih) / Math.min(p[2] * p[3], q[2] * q[3]) : 0;
+  };
+  const m = clean(all.map((p) => ({ ...p, bbox: p.bbox.map((v) => v * k) })));
+  return m.filter((p, i) => !m.slice(0, i).some((q) => q.class === p.class && (iou(p.bbox, q.bbox) > 0.4 || cover(p.bbox, q.bbox) > 0.8)))
+    .slice(0, 30).map((p) => S.list.find((o) => o.cls === p.class && iou(o.box, p.bbox) > 0.4) // vật đã theo dõi thì giữ khoảng cách đã đo
+      ?? { cls: p.class, box: p.bbox, area: p.bbox[2] * p.bbox[3], score: p.score, hist: [] });
+}
+
+// Hệ số quy độ sâu tương đối ra mét (mét = k / độ sâu), lấy từ các vật đã biết khoảng cách.
+function calib(g, list) {
+  const N = 18, cw = canvas.width / N, ch = canvas.height / N, ks = [];
+  for (const o of list) {
+    const m = meters(o), x = Math.floor((o.box[0] + o.box[2] / 2) / cw), y = Math.floor((o.box[1] + o.box[3] * 0.7) / ch);
+    if (m && x >= 0 && x < N && y >= 0 && y < N) ks.push(g[y * N + x] * m);
+  }
+  return ks.length ? ks.sort((p, q) => p - q)[ks.length >> 1] : null;
+}
+
+// ---- Dẫn đường: 3 làn trái/giữa/phải, nói khi kết luận đổi (cần 2 lần liên tiếp giống nhau để khỏi chập chờn) ----
+async function guide() {
+  const list = await sense(), W = canvas.width, H = canvas.height;
+  const g0 = S.depthOk ? await AI.depth(video).catch(() => null) : null, g = g0 && smooth(g0);
+  if (g) { S.k = calib(g, list) ?? S.k; }
+  const r = planPath({ g, k: S.k, objs: list.map((o) => ({ x0: o.box[0] / W, x1: (o.box[0] + o.box[2]) / W, y1: (o.box[1] + o.box[3]) / H, m: meters(o), r: o.area / (W * H) })) });
+  S.path = r;
+  S.pathN = r.key === S.pathCand ? S.pathN + 1 : 1;
+  S.pathCand = r.key;
+  const now = Date.now();
+  if (S.pathN < 2 || (r.key === S.pathKey && now - S.pathAt < 8000)) return;
+  S.pathKey = r.key; S.pathAt = now; S.spoken = r.text;
+  setStatus(r.text, r.key === 'C' || r.key === 'C0' ? 'ok' : 'alert');
+  speak(r.text, r.key === 'X' ? 'urgent' : 'now');
+  beep(r.key === 'L' ? -1 : r.key === 'R' ? 1 : 0, r.key === 'X' ? 500 : 900, 0.15);
+  if (r.key !== 'C' && r.key !== 'C0') haptic('danger');
 }
 
 // ---- Biết người dùng đang đi hay đứng (gia tốc kế), và khung hình có đang rung không ----
@@ -240,14 +311,10 @@ function frameDiff() {
 // gần ở giữa khung hình mà không nằm trong khung của vật nào đã nhận ra: bậc, cột, vật lạ.
 function depthCheck(g, list) {
   const N = 18, cw = canvas.width / N, ch = canvas.height / N, at = (x, y) => g[y * N + x];
-  const ks = [];
-  for (const o of list) {
-    const m = meters(o);
-    const x = Math.floor((o.box[0] + o.box[2] / 2) / cw), y = Math.floor((o.box[1] + o.box[3] * 0.7) / ch);
-    if (m && x >= 0 && x < N && y >= 0 && y < N) ks.push(at(x, y) * m);
-  }
-  if (!ks.length) return;
-  const k = ks.sort((a, b) => a - b)[ks.length >> 1], hits = [];
+  const k = calib(g, list);
+  if (!k) return;
+  S.k = S.k ? S.k * 0.7 + k * 0.3 : k; // làm mượt hệ số quy mét, khoảng cách đỡ nhảy
+  const hits = [];
   for (let y = 5; y <= 10; y++) for (let x = 6; x <= 11; x++) {
     const px = (x + 0.5) * cw, py = (y + 0.5) * ch;
     if (list.some((o) => px > o.box[0] && px < o.box[0] + o.box[2] && py > o.box[1] && py < o.box[1] + o.box[3])) continue;
@@ -540,12 +607,18 @@ export async function readText() {
 // ---- Mô tả cảnh: vật thể, ánh sáng, màu ở giữa, rồi tự dò chữ ----
 export async function describe() {
   if (!S.running || S.reading) return;
-  const groups = {}; // gộp theo loại để nhiều vật vẫn đọc gọn: “3 người, gần nhất …”
-  for (const o of [...S.list].filter((x) => DICT[x.cls]).sort((a, b) => b.area - a.area)) (groups[o.cls] ??= []).push(o);
-  const items = Object.values(groups).slice(0, 8).map((g) => (g.length > 1
-    ? `${g.length} ${DICT[g[0].cls].toLowerCase()}, gần nhất ${distance(g[0])} ${sideOf(panOf(g[0]), 0.3)}`
-    : `${labelOf(g[0]).toLowerCase()} ${distance(g[0])} ${sideOf(panOf(g[0]), 0.3)}`));
-  let text = items.length ? `Phía trước có ${items.join(', ')}.` : 'Tôi chưa thấy vật thể quen thuộc nào.';
+  setStatus('Đang quét kỹ…', 'ok');
+  const all = await deepScan().catch(() => S.list);
+  const rank = (o) => meters(o) ?? 10 - Math.min(9, (o.area / (canvas.width * canvas.height)) * 40); // vật gần đọc trước
+  const groups = {}; // gộp theo phía và loại: “3 người, gần nhất …”
+  for (const o of all.filter((x) => DICT[x.cls]).sort((p, q) => rank(p) - rank(q))) (groups[sideOf(panOf(o), 0.3) + '|' + o.cls] ??= []).push(o);
+  const parts = { 'bên trái': [], 'phía trước': [], 'bên phải': [] };
+  for (const [key, g] of Object.entries(groups)) parts[key.split('|')[0]].push(g.length > 1
+    ? `${g.length} ${DICT[g[0].cls].toLowerCase()}, gần nhất ${distance(g[0])}` : `${labelOf(g[0]).toLowerCase()} ${distance(g[0])}`);
+  const total = Object.values(groups).reduce((n, g) => n + g.length, 0);
+  const sent = Object.entries(parts).filter(([, a]) => a.length).map(([side, a]) =>
+    `${side.replace(/^./, (c) => c.toUpperCase())} có ${a.slice(0, 4).join(', ')}${a.length > 4 ? `, và ${a.length - 4} nhóm khác` : ''}.`);
+  let text = sent.length ? (total > 2 ? `Tôi thấy ${total} vật. ` : '') + sent.join(' ') : 'Tôi chưa thấy vật thể quen thuộc nào.';
   text += ` ${levelOf(brightness()).replace(/^./, (c) => c.toUpperCase())}. Màu ở giữa khung hình là ${centerColor()}.`;
   S.quietUntil = Date.now() + 60000;
   S.spoken = text;
@@ -564,3 +637,9 @@ export async function describe() {
     }
   } catch (e) { console.error(e); } finally { S.reading = false; S.quietUntil = Date.now() + 10000; refreshPhase(); }
 }
+
+// ---- Dữ liệu cho chế độ trình diễn (stage.js) ----
+export const objects = () => (S.running && canvas.width ? S.list.map((o) => ({ name: DICT[o.cls] || 'Vật thể', m: meters(o), pan: panOf(o), r: o.area / (canvas.width * canvas.height), approaching: o.approaching, hazard: HAZARD.has(o.cls) })) : []);
+export const metrics = () => ({ model: S.ai ? 'YOLO' : 'COCO-SSD', backend: S.ai ? S.backend : (window.tf ? tf.getBackend() : ''), ms: Math.round(S.ms ?? 0), fps: S.fps ?? 0, depth: !!S.dgrid });
+export const pathState = () => (S.focus?.type === 'path' ? S.path ?? null : null);
+export const depth = () => ({ g: S.dgrid, at: S.dgridAt });

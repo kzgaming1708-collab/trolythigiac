@@ -29,6 +29,7 @@
     <div class="stage">
       <section id="viewport" class="viewport" data-listening="false" aria-label="Khung hình camera">
         <video id="cam" autoplay playsinline muted></video>
+        <canvas id="heat" aria-hidden="true"></canvas>
         <canvas id="overlay"></canvas>
         <div id="reticle" hidden></div>
         <div id="idle">
@@ -36,6 +37,7 @@
           <p>Camera đang tắt</p>
           <small>Chạm một lần vào màn hình, hoặc nói “trợ lý ơi, bắt đầu”</small>
         </div>
+        <p id="caption" class="caption" aria-hidden="true"></p>
         <p class="badge" aria-hidden="true">Đang nghe…</p>
       </section>
 
@@ -67,6 +69,13 @@
         <button class="btn" type="submit">Gửi</button>
       </form>
     </section>
+    <aside id="hud" class="hud" hidden aria-label="Bảng trình diễn">
+      <p id="metrics" class="metrics"></p>
+      <canvas id="radar" width="520" height="320" aria-hidden="true"></canvas>
+      <div id="log" class="log" aria-hidden="true"></div>
+      <div id="chips" class="chips"></div>
+      <p class="metrics">Chạy 100% trên thiết bị, ảnh camera không gửi đi đâu. Phím tắt: cách = bắt đầu/dừng, 1–7 = lệnh, F = toàn màn hình, H = bản đồ độ sâu.</p>
+    </aside>
   </main>
 </div>
 
@@ -97,6 +106,10 @@
         <button id="saver" class="sw" type="button" role="switch" aria-checked="false" aria-labelledby="l-saver"></button>
       </div>
       <div class="row">
+        <span id="l-noise">Lọc ồn nâng cao (thử nghiệm)</span>
+        <button id="noise" class="sw" type="button" role="switch" aria-checked="false" aria-labelledby="l-noise"></button>
+      </div>
+      <div class="row">
         <span id="l-torch">Đèn pin</span>
         <button id="torch" class="sw" type="button" role="switch" aria-checked="false" aria-labelledby="l-torch"></button>
       </div>
@@ -117,6 +130,7 @@
       <ul class="plain">
         <li>“Phía trước có gì?”</li>
         <li>“Tìm cái ghế” hoặc “Điện thoại ở đâu?”</li>
+        <li>“Đi thẳng được không?” hoặc “Dẫn đường”</li>
         <li>“Đọc chữ giúp tôi”</li>
         <li>“Cái này màu gì?”</li>
         <li>“Tờ tiền này bao nhiêu?” (thử nghiệm)</li>

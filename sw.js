@@ -1,6 +1,6 @@
 // Chạy ngoại tuyến: lưu giao diện, thư viện và mô hình vào máy. Lần đầu cần mạng, các lần sau mở gần như ngay.
-const V = 'tgv-v4';
-const SHELL = ['./', 'index.html', 'css/style.css', 'js/main.js', 'js/vision.js', 'js/ai.js', 'js/guardian.js', 'guardian.html', 'huong-dan.html', 'js/worker.js', 'js/audio.js', 'js/ui.js', 'js/intent.js', 'js/config.js'];
+const V = 'tgv-v8';
+const SHELL = ['./', 'index.html', 'css/style.css', 'js/main.js', 'js/vision.js', 'js/ai.js', 'js/guardian.js', 'guardian.html', 'huong-dan.html', 'js/worker.js', 'js/audio.js', 'js/ui.js', 'js/intent.js', 'js/config.js', 'js/path.js', 'js/stage.js', 'js/noise.js'];
 const HOSTS = ['cdn.jsdelivr.net', 'huggingface.co'];
 
 addEventListener('install', (e) => e.waitUntil(caches.open(V).then((c) => c.addAll(SHELL)).then(() => skipWaiting())));

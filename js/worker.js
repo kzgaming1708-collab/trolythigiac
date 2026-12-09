@@ -22,11 +22,11 @@ async function init() {
   ort.env.wasm.wasmPaths = ORT;
   const eps = navigator.gpu ? ['webgpu', 'wasm'] : ['wasm'];
   labels = await fetch('../models/labels.json').then((r) => (r.ok ? r.json() : COCO)).catch(() => COCO);
-  ySes = await make('../models/yolo.onnx', eps); // thiếu tệp này thì báo lỗi để main lùi về COCO-SSD
+  ySes = await make('../models/yolo.onnx', eps).catch(() => null); // thiếu tệp này thì main dùng COCO-SSD, độ sâu vẫn chạy
   mSes = await make('../models/money.onnx', eps).catch(() => null);
   mLabels = await fetch('../models/money.json').then((r) => r.json()).catch(() => []);
   make(DEPTH, eps).then((s) => { dSes = s; }).catch(() => {}); // tải nền, chưa xong thì chưa dùng độ sâu
-  return { backend };
+  return { backend: backend || (navigator.gpu ? 'WebGPU' : 'WASM'), yolo: !!ySes };
 }
 
 // Vẽ ảnh vào canvas rồi đổi sang tensor NCHW. letter: giữ tỷ lệ, đệm xám; norm: [mean, std] hoặc bỏ trống (chỉ chia 255).

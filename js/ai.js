@@ -35,3 +35,9 @@ export async function money(video) {
   const w = video.videoWidth, h = video.videoHeight;
   return send('money', await createImageBitmap(video, w * 0.2, h * 0.2, w * 0.6, h * 0.6));
 }
+
+/** Nhận diện trên một mảnh [x, y, rộng, cao] của video, phóng to để thấy vật nhỏ. Trả về khung theo toạ độ video. */
+export async function detectCrop(video, [x, y, w, h], thr) {
+  const b = await createImageBitmap(video, x, y, w, h, { resizeWidth: 640, resizeQuality: 'low' }), k = w / b.width;
+  return (await send('detect', b, { thr })).map((p) => ({ ...p, bbox: [p.bbox[0] * k + x, p.bbox[1] * k + y, p.bbox[2] * k, p.bbox[3] * k] }));
+}

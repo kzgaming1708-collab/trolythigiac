@@ -121,3 +121,27 @@ Huấn luyện nhận diện tiền: chụp khoảng 100–200 ảnh mỗi mện
 - **Khoảng cách:** lấy trung vị 6 khung gần nhất, chỉ báo mét khi đủ 3 lần đo, từ 8 mét trở lên chỉ báo “xa”.
 - **Nhiều vật:** mô tả cảnh gộp theo loại (“3 người, gần nhất …”), tối đa 8 nhóm.
 - **GoPro, tai nghe:** chọn camera trong Cài đặt. Tai nghe Bluetooth dùng làm loa và micro qua hệ điều hành.
+
+## Nâng cấp v6: dẫn đường và chế độ trình diễn
+
+- **Dẫn đường** (“đi thẳng được không?”, “dẫn đường”, nói “thôi” để dừng): chia khung hình thành 3 làn trái/giữa/phải rồi chỉ lối thoáng (`js/path.js`). Dùng độ sâu so với “mặt sàn” của từng hàng và khung các vật đã nhận ra; chỉ nói khi kết luận đổi, cảnh báo nguy hiểm vẫn được nói chen. Không có độ sâu thì chỉ dựa vào vật đã nhận ra và nói rõ như vậy. Tường chắn ngang cả khung cần hệ số quy mét (có ít nhất một vật quen thuộc trong khung) mới bị bắt.
+- **Chế độ trình diễn** (`?demo=1` hoặc nói “chế độ trình diễn”): nền tối, radar nhìn từ trên xuống (vòng 1/2/4/8 m, làn xanh/đỏ khi dẫn đường), phụ đề lớn lời trợ lý, dòng “Bạn nói”, số đo (mô hình, WebGPU/WASM, ms, khung/s, mạng), nút lệnh dự phòng và phím 1–7 khi hội trường ồn. Không có nút SOS trong danh sách lệnh để khỏi gửi tin thật.
+- **Độ sâu không còn phụ thuộc YOLO**: thiếu `models/yolo.onnx` thì nhận diện dùng COCO-SSD nhưng độ sâu và dẫn đường vẫn chạy.
+- **Kiểm thử**: `node tests/path.test.mjs`, `node tests/intent.test.mjs`. Phần camera, giọng nói và mô hình cần thử trên máy thật.
+
+## Nâng cấp v6.1: lọc ồn và xuất mô hình
+
+- **Lọc ồn nâng cao** (Cài đặt, mặc định tắt): mở thêm một luồng micro có khử ồn, khử vang, đo mức ồn nền (`js/noise.js`) và bỏ qua kết quả nhận dạng khi không có tiếng to hơn nền trong 4 giây trước đó. Trong chế độ trình diễn, HUD hiện “mức tiếng/nền”. Một số máy Android không cho hai luồng micro cùng lúc: nếu bật mà nhận lệnh hỏng thì tắt đi. Cần thử trên đúng thiết bị sẽ dùng.
+- **`tools/xuat-yolo.py`**: một lệnh để ra `models/yolo.onnx` (imgsz 416). Cần Python và `pip install ultralytics` (giấy phép AGPL-3.0).
+
+## Nâng cấp v6.2: ổn định số đo và giao diện
+
+- **Độ chính xác**: độ sâu được trung bình trượt theo thời gian và hệ số quy mét được làm mượt, nên khoảng cách và lối đi ít nhấp nháy. Máy chậm (khung xử lý trên 250 ms) tự đo độ sâu thưa hơn để nhường tài nguyên cho nhận diện.
+- **Bản đồ nhiệt độ sâu** trong chế độ trình diễn (phím H): đỏ gần, xanh xa, phủ lên camera.
+- **Giao diện**: viền khung hình đổi đỏ khi có cảnh báo, biểu tượng ✓/⚠ trước câu trạng thái, viền camera xanh khi đang chạy, phản hồi khi chạm nút, tôn trọng chế độ giảm chuyển động. Cần trình duyệt hỗ trợ `:has()` (Chrome, Edge, Safari, Firefox hiện đại).
+
+## Nâng cấp v6.3: quét đa mục tiêu
+
+- Lệnh “phía trước có gì” giờ **quét kỹ**: nhận diện trên cả khung và 4 mảnh chồng lấn được phóng to (`deepScan` trong `js/vision.js`), gộp bằng NMS theo loại có xét vật bị cắt ở mép mảnh. Bắt được vật nhỏ, xa, bị che tốt hơn, đổi lại mất khoảng 1–2 giây cho một lần hỏi.
+- Kết quả đọc **theo từng phía** (bên trái / phía trước / bên phải), vật gần đọc trước, mỗi phía tối đa 4 nhóm rồi “và N nhóm khác”, mở đầu bằng tổng số vật khi có từ 3 vật trở lên.
+- Vòng quan sát liên tục vẫn nhẹ như cũ. COCO-SSD dự phòng nhận tối đa 25 vật thay vì 12.

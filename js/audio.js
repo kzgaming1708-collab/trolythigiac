@@ -17,6 +17,9 @@ export function unlock() {
 }
 
 export const setRate = (r) => { rate = r; };
+const hooks = [];
+/** Đăng ký hàm nhận mỗi câu trợ lý thực sự đọc (dùng cho phụ đề). */
+export const onSpeak = (f) => hooks.push(f);
 
 /** mode: '' (bỏ qua nếu đang đọc) | 'queue' (xếp hàng sau câu đang đọc) | 'now' (ngắt, đọc ngay) | 'urgent' (ngắt, nhanh và cao hơn) */
 export function speak(text, mode = '') {
@@ -24,6 +27,7 @@ export function speak(text, mode = '') {
   const s = speechSynthesis;
   s.resume();
   if (mode === 'now' || mode === 'urgent') s.cancel(); else if (!mode && s.speaking) return;
+  hooks.forEach((f) => f(text, mode));
   const u = new SpeechSynthesisUtterance(text);
   u.lang = 'vi-VN';
   u.rate = mode === 'urgent' ? Math.min(2, rate + 0.2) : rate;

@@ -28,6 +28,9 @@ export function parseIntent(raw) {
   if (phrase('bat dau', 'khoi dong')) return { type: 'start' };
   if (word('thoi', 'huy') || phrase('khong tim', 'het roi')) return { type: 'cancel' };
   if (phrase('huong dan', 'tro giup', 'lam duoc gi', 'co the lam gi')) return { type: 'help' };
+  if (phrase('dung dan', 'thoi dan')) return { type: 'cancel' };
+  if (phrase('dan duong', 'loi di', 'duong di', 'di thang', 'di duoc khong', 'huong nao', 'duong nao')) return { type: 'path' };
+  if (word('demo') || phrase('trinh dien', 'san khau')) return { type: 'demo' };
   if (word('tim') || phrase('o dau', 'dau roi')) return { type: 'find', target: targetOf(raw) };
   if (word('tien') || phrase('menh gia', 'to nay bao nhieu')) return { type: 'money' };
   if (word('doc', 'chu') || phrase('van ban', 'viet gi', 'ghi gi', 'bien bao')) return { type: 'read' };

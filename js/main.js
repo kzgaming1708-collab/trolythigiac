@@ -4,11 +4,13 @@ import { speak, unlock, setRate, beep, haptic, silence, isSpeaking } from './aud
 import { parseIntent, hasWake, stripWake } from './intent.js';
 import * as G from './guardian.js';
 import * as V from './vision.js';
+import * as Stage from './stage.js';
+import * as Noise from './noise.js';
 
 const get = (k) => { try { return localStorage.getItem(k); } catch { return null; } };
 const put = (k, v) => { try { localStorage.setItem(k, v); } catch { /* bỏ qua */ } };
 
-const HELP = 'Bạn cứ nói tự nhiên. Ví dụ: phía trước có gì. Tìm cái ghế. Đọc chữ giúp tôi. Cái này màu gì. Ở đây có sáng không. Bật đèn. Khẩn cấp. Gửi vị trí. Gọi “trợ lý ơi” rồi nói lệnh. Muốn dừng thì nói trợ lý ơi dừng.';
+const HELP = 'Bạn cứ nói tự nhiên. Ví dụ: phía trước có gì. Tìm cái ghế. Đi thẳng được không. Đọc chữ giúp tôi. Cái này màu gì. Ở đây có sáng không. Bật đèn. Khẩn cấp. Gửi vị trí. Gọi “trợ lý ơi” rồi nói lệnh. Muốn dừng thì nói trợ lý ơi dừng.';
 
 // ---- Bắt đầu và dừng ----
 async function toggle(quiet = false) {
@@ -63,6 +65,13 @@ rateEl.onchange = () => applyRate(rateEl.value, true);
 $('size').onchange = () => applySize($('size').value);
 $('contrast').onclick = () => applyContrast(!isOn('contrast'), true);
 $('saver').onclick = () => applySaver(!isOn('saver'), true);
+async function applyNoise(on, say = false) {
+  try { if (on) await Noise.start(); else Noise.stop(); } catch { on = false; speak('Không bật được lọc ồn, micro đang bận hoặc chưa cấp quyền.', 'now'); say = false; }
+  sw('noise', on); put('noise', on ? '1' : '0');
+  if (say) speak(on ? 'Đã bật lọc ồn' : 'Đã tắt lọc ồn', 'now');
+}
+$('noise').onclick = () => applyNoise(!isOn('noise'), true);
+if (get('noise') === '1') applyNoise(true);
 $('torch').onclick = async () => { if (await ensure()) { await V.toggleTorch(); syncTorch(); } };
 V.setCamera(get('cam') || '');
 $('open-settings').onclick = async () => {
@@ -135,6 +144,7 @@ addEventListener('devicemotion', (e) => {
 // ---- Thực hiện ý định ----
 async function act(i) {
   switch (i.type) {
+    case 'demo': return Stage.toggle();
     case 'sos': return sos();
     case 'safe': return safe();
     case 'share': return shareNow();
@@ -166,11 +176,12 @@ async function act(i) {
       return speak(msg, 'now');
     }
     case 'read': V.cancelFocus(); return V.readText();
-    case 'color': case 'light': case 'money': return V.focusOn(i.type);
+    case 'color': case 'light': case 'money': case 'path': return V.focusOn(i.type);
     case 'describe': V.cancelFocus(); return V.describe();
   }
 }
-const run = (text) => { setStatus(`Bạn nói: “${text}”`); return act(parseIntent(text)); };
+const run = (text) => { setStatus(`Bạn nói: “${text}”`); Stage.heard(text); return act(parseIntent(text)); };
+Stage.init({ run, toggle });
 
 // ---- Giọng nói ----
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -199,6 +210,7 @@ function startWake() {
       if (!r.isFinal || isSpeaking()) return; // micro đang thu chính giọng đọc của trợ lý: bỏ qua
       const alts = Array.from(r, (a) => a.transcript.trim()), conf = r[0].confidence;
       const urgent = (fallT || sosT) && Date.now() > armAt && alts.some((t) => parseIntent(t).type === 'safe');
+      if (!Noise.heardVoice() && !urgent) return; // chỉ có tiếng ồn nền, không có giọng nói đủ to
       const called = alts.find(hasWake);
       if (mode !== 'ask' && !called && !urgent) return;
       if (conf && conf < 0.45 && !urgent) return; // nghe không chắc (ồn): bỏ qua thay vì làm bừa

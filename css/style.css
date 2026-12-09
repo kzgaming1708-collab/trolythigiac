@@ -109,3 +109,32 @@ html:not([data-ui=buttons]) .dock,html:not([data-ui=buttons]) #sos{display:none}
 .status{padding:20px}
 #status{font-size:1.6rem;line-height:1.4;font-weight:600}
 #g-link{width:100%;box-sizing:border-box;padding:10px;margin:8px 0;font:inherit;border:1px solid var(--line-strong);border-radius:var(--r)}
+
+/* Chế độ trình diễn (?demo=1): nền tối, radar, phụ đề lớn cho khán giả */
+html[data-demo]{color-scheme:dark;--bg:#070b12;--surface:#0f1722;--ink:#e8eef7;--muted:#9fb0c6;--line:#22304a;--line-strong:#3a4d6e;--accent:#4cc9f0;--accent-ink:#04121c}
+html[data-demo] .app{max-width:1500px}
+html[data-demo] main{grid-template-columns:minmax(0,2fr) minmax(340px,1fr)}
+html[data-demo] #status{font-size:1.2rem}
+.hud{display:grid;gap:10px;align-content:start}
+.hud[hidden]{display:none}
+.hud canvas{width:100%;background:#0a111c;border:1px solid var(--line);border-radius:var(--r)}
+.metrics{margin:0;font:600 .8rem/1.4 ui-monospace,Menlo,monospace;color:var(--muted)}
+.log{display:grid;gap:4px;min-height:7rem;font-size:.95rem}
+.log p{margin:0;padding:6px 10px;border-radius:8px;background:var(--surface)}
+.log b{color:var(--accent)}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.caption{position:absolute;left:12px;right:12px;bottom:12px;margin:0;padding:10px 14px;font:700 1.5rem/1.35 system-ui,sans-serif;color:#fff;background:rgba(0,0,0,.72);border-radius:10px}
+.caption:empty{display:none}
+
+/* v6.2: phản hồi thị giác rõ hơn */
+#heat{display:none;pointer-events:none;mix-blend-mode:screen}
+html[data-demo][data-heat] #heat{display:block}
+:focus-visible{outline:3px solid var(--focus);outline-offset:3px}
+.btn{transition:transform .12s,border-color .12s,box-shadow .12s}
+.btn:active{transform:scale(.97)}
+.btn.primary{box-shadow:0 4px 14px rgba(18,53,91,.28)}
+.status[data-level=alert] #status::before{content:"⚠ "}
+.status[data-level=ok] #status::before{content:"✓ ";color:var(--ok)}
+.viewport.live{border-color:var(--ok)}
+main:has(.status[data-level=alert]) .viewport{border-color:var(--alert);box-shadow:0 0 0 4px var(--alert)} /* cảnh báo cả bằng viền khung hình cho người còn thị lực */
+@media (prefers-reduced-motion:reduce){.btn{transition:none}.btn:active{transform:none}}
